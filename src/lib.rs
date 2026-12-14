@@ -1,9 +1,25 @@
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
+
+pub mod damage;
+pub mod font;
 mod geometry;
+#[cfg(all(feature = "linux-fb", target_os = "linux"))]
+pub mod linux_fb;
+pub mod pixel;
+pub mod render;
+pub mod surface;
+pub mod ui;
+
+pub use damage::{DamageList, MonoPage, PageIter, StripIter};
+pub use font::{BitmapFont, FONT_5X7, Font5x7};
 pub use geometry::{Corners, Rect};
+pub use pixel::{Color, Mono1, Pixel, Rgb565, Xrgb8888};
+pub use render::{DisplaySink, FrameStats, MonoPageSink, render_mono_pages, render_strips};
+pub use surface::{Canvas, MonoPageBuffer, StripBuffer};
+pub use ui::{Input, Response, Style, Theme, Ui};
 
 /// Physical pixel bounds, exclusive right and bottom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct IRect {
     pub x0: i32,
     pub y0: i32,
@@ -12,6 +28,131 @@ pub struct IRect {
 }
 
 impl IRect {
+    /// Canonical empty rectangle.
+    pub const EMPTY: Self = Self {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    /// Creates a physical-pixel rectangle from top-left `(x, y)` and size `(w, h)`.
+    #[inline]
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        let w = if w < 0 { 0 } else { w };
+        let h = if h < 0 { 0 } else { h };
+        Self {
+            x0: x,
+            y0: y,
+            x1: x.saturating_add(w),
+            y1: y.saturating_add(h),
+        }
+    }
+
+    /// Width in physical pixels (`0` if empty).
+    #[inline]
+    pub const fn width(self) -> i32 {
+        if self.x1 > self.x0 {
+            self.x1 - self.x0
+        } else {
+            0
+        }
+    }
+
+    /// Height in physical pixels (`0` if empty).
+    #[inline]
+    pub const fn height(self) -> i32 {
+        if self.y1 > self.y0 {
+            self.y1 - self.y0
+        } else {
+            0
+        }
+    }
+
+    /// Returns `true` when width or height is zero or negative.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    /// Returns whether physical pixel `(x, y)` lies inside `[x0, x1) × [y0, y1)`.
+    #[inline]
+    pub const fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
+
+    /// Returns the intersection of two physical rectangles (or [`Self::EMPTY`] if disjoint).
+    #[inline]
+    pub const fn intersect(self, other: Self) -> Self {
+        let x0 = if self.x0 > other.x0 {
+            self.x0
+        } else {
+            other.x0
+        };
+        let y0 = if self.y0 > other.y0 {
+            self.y0
+        } else {
+            other.y0
+        };
+        let x1 = if self.x1 < other.x1 {
+            self.x1
+        } else {
+            other.x1
+        };
+        let y1 = if self.y1 < other.y1 {
+            self.y1
+        } else {
+            other.y1
+        };
+        if x0 >= x1 || y0 >= y1 {
+            Self::EMPTY
+        } else {
+            Self { x0, y0, x1, y1 }
+        }
+    }
+
+    /// Returns the smallest rectangle enclosing both `self` and `other`.
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            x0: if self.x0 < other.x0 {
+                self.x0
+            } else {
+                other.x0
+            },
+            y0: if self.y0 < other.y0 {
+                self.y0
+            } else {
+                other.y0
+            },
+            x1: if self.x1 > other.x1 {
+                self.x1
+            } else {
+                other.x1
+            },
+            y1: if self.y1 > other.y1 {
+                self.y1
+            } else {
+                other.y1
+            },
+        }
+    }
+
+    /// Returns `true` if two non-empty rectangles overlap or share an edge.
+    #[inline]
+    pub const fn intersects_or_touches(self, other: Self) -> bool {
+        if self.is_empty() || other.is_empty() {
+            return false;
+        }
+        self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
+    }
+
     /// Changed pixels of a stationary, opaque, square-ended horizontal bar.
     /// Both lengths are in pixels. Initial paint, style or layout changes need full redraw.
     pub fn bar_damage(self, old: u32, new: u32) -> Option<Self> {
