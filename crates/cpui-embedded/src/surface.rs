@@ -297,3 +297,48 @@ impl Canvas for MonoPageBuffer<'_> {
         }
     }
 }
+
+/// Zero-overhead sub-region clipped view over any [`Canvas`].
+///
+/// Used by animated reveals (`collapsible`, `accordion`) and pixel-gliding viewports (`list_smooth`)
+/// so partially revealed children never bleed outside their animated clip box.
+pub struct ClippedCanvas<'a, C: Canvas + ?Sized> {
+    inner: &'a mut C,
+    clip: IRect,
+}
+
+impl<'a, C: Canvas + ?Sized> ClippedCanvas<'a, C> {
+    /// Intersects `sub_clip` with `inner.clip_rect()`.
+    #[inline]
+    pub fn new(inner: &'a mut C, sub_clip: IRect) -> Self {
+        let clip = inner.clip_rect().intersect(sub_clip);
+        Self { inner, clip }
+    }
+}
+
+impl<C: Canvas + ?Sized> Canvas for ClippedCanvas<'_, C> {
+    #[inline]
+    fn clip_rect(&self) -> IRect {
+        self.clip
+    }
+
+    fn clear(&mut self, color: Color) {
+        if !self.clip.is_empty() {
+            self.inner.fill_rect(self.clip, color);
+        }
+    }
+
+    #[inline]
+    fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
+        if self.clip.contains(x, y) {
+            self.inner.set_pixel(x, y, color);
+        }
+    }
+
+    fn fill_rect(&mut self, rect: IRect, color: Color) {
+        let clipped = rect.intersect(self.clip);
+        if !clipped.is_empty() {
+            self.inner.fill_rect(clipped, color);
+        }
+    }
+}

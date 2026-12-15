@@ -57,6 +57,23 @@ impl Color {
     pub const fn to_xrgb8888(self) -> Xrgb8888 {
         Xrgb8888(((self.r as u32) << 16) | ((self.g as u32) << 8) | (self.b as u32))
     }
+
+    /// Linearly interpolates between `self` and `other` by `t` (`0.0..=1.0`).
+    #[inline]
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let lerp_u8 = |a: u8, b: u8| -> u8 {
+            let af = a as f32;
+            let bf = b as f32;
+            (af + (bf - af) * t + 0.5) as u8
+        };
+        Self {
+            r: lerp_u8(self.r, other.r),
+            g: lerp_u8(self.g, other.g),
+            b: lerp_u8(self.b, other.b),
+            a: lerp_u8(self.a, other.a),
+        }
+    }
 }
 
 /// 1-bit monochrome pixel for u8g2-class OLED/LCD panels.

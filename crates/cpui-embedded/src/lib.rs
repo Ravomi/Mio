@@ -5,8 +5,10 @@ pub mod font;
 mod geometry;
 #[cfg(feature = "embedded")]
 pub mod hal;
+pub mod icon;
 #[cfg(all(feature = "linux-fb", target_os = "linux"))]
 pub mod linux_fb;
+pub mod motion;
 #[cfg(feature = "os")]
 pub mod os;
 pub mod pal;
@@ -20,12 +22,14 @@ pub use cpui_icons::{Category as IconCategory, IconName, Placement as IconPlacem
 pub use damage::{DamageList, MonoPage, PageIter, StripIter};
 pub use font::{BitmapFont, FONT_5X7, Font5x7};
 pub use geometry::{Corners, Rect};
+pub use icon::{draw_icon, draw_icon_rotated};
+pub use motion::{AnimContext, AnimKey, Animator, Easing, Glide, Motion, Transition};
 pub use pal::{Clock, EmbeddedPal, FrameInput, InputSource, InputTracker, NullInput, Pal, PalError, PalEvent};
 pub use pixel::{Color, Mono1, Pixel, Rgb565, Xrgb8888};
 pub use render::{DisplaySink, FrameStats, MonoPageSink, render_mono_pages, render_strips};
-pub use surface::{Canvas, MonoPageBuffer, StripBuffer};
+pub use surface::{Canvas, ClippedCanvas, MonoPageBuffer, StripBuffer};
 pub use text::FixedText;
-pub use ui::{App, Axis, ButtonVariant, Input, Response, Style, Theme, Tone, Ui};
+pub use ui::{App, Axis, ButtonVariant, DialogAction, Input, Response, StatusState, Style, Theme, Tone, Ui};
 
 /// Physical pixel bounds, exclusive right and bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
