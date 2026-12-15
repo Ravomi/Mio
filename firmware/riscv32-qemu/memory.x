@@ -1,24 +1,29 @@
 ENTRY(_start)
 
+/* Models an ESP32-C3 / CH32V-class MCU: code + const data (.text/.rodata, incl. CJK fonts)
+ * live in a FLASH budget, mutable state + stack in a 128 KB SRAM budget. Under
+ * `qemu-system-riscv32 -machine virt -bios none -kernel` both regions are plain DRAM and
+ * the ELF loader places every section directly, so no .data copy-down is required. */
 MEMORY
 {
-  RAM (rwx) : ORIGIN = 0x80000000, LENGTH = 128K
+  FLASH (rx) : ORIGIN = 0x80000000, LENGTH = 1M
+  RAM (rwx)  : ORIGIN = 0x80100000, LENGTH = 128K
 }
 
 _estack = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS
 {
-  .text ORIGIN(RAM) :
+  .text ORIGIN(FLASH) :
   {
     KEEP(*(.text.init))
     *(.text .text.*)
-  } > RAM
+  } > FLASH
 
   .rodata : ALIGN(4)
   {
-    *(.rodata .rodata.*)
-  } > RAM
+    *(.srodata .srodata.* .rodata .rodata.*)
+  } > FLASH
 
   .data : ALIGN(4)
   {

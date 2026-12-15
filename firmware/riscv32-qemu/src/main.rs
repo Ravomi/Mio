@@ -3,7 +3,8 @@
 //!
 //! Exercises `St7789` (`284×240` RGB565 with `2,272 B` 4-line stack strip buffer), `Ssd1306I2c`
 //! (`128×64` SH1106 OLED with `128 B` stack page buffer), `EmbeddedPal`, `InputTracker`,
-//! `FixedText`, and the CPUI component library with zero heap allocation.
+//! `FixedText`, the CPUI component library, 1/4-bpp CJK fonts, the `ChromArt2dSim` DMA2D model
+//! and the `St7789Dma` async ping-pong pipeline, all with zero heap allocation.
 
 #![no_std]
 #![no_main]
@@ -13,11 +14,14 @@ use core::convert::Infallible;
 use core::panic::PanicInfo;
 use core::ptr::write_volatile;
 
-use cpui_embedded::hal::{NoPin, OledConfig, Ssd1306I2c, St7789, St7789Config};
+use cpui_embedded::hal::{
+    AsyncSpiDma, NoPin, OledConfig, Ssd1306I2c, St7789, St7789Config, St7789Dma,
+};
 use cpui_embedded::pal::{Clock, EmbeddedPal, InputTracker, NullInput, Pal, PalEvent};
 use cpui_embedded::{
-    Animator, ButtonVariant, Canvas, Color, DamageList, FixedText, IRect, IconName, Input, Rgb565,
-    Style, Theme, Tone, Ui, render_mono_pages, render_strips,
+    Animator, ButtonVariant, Canvas, ChromArt2dSim, Color, DamageList, FONT_CJK_12_1BPP,
+    FONT_CJK_15_4BPP, FONT_CJK_20_4BPP, FixedText, IRect, IconName, Input, Rgb565, Style, Theme,
+    Tone, Ui, render_mono_pages, render_strips, render_strips_accelerated_dma,
 };
 use embedded_hal::delay::DelayNs;
 use embedded_hal::i2c::{ErrorType as I2cErrType, I2c, Operation as I2cOp};
@@ -121,6 +125,33 @@ impl I2c for CountingI2c {
                 self.bytes += buf.len() as u32;
             }
         }
+        Ok(())
+    }
+}
+
+struct QemuSpiDma {
+    busy: bool,
+    dma_pixels: u32,
+    bursts: u32,
+}
+
+impl AsyncSpiDma for QemuSpiDma {
+    type Error = Infallible;
+    fn write_blocking(&mut self, _bytes: &[u8]) -> Result<(), Self::Error> {
+        if self.busy {
+            uart_puts("[QEMU-RISCV32] FAIL: SPI command issued during DMA burst\n");
+            qemu_exit(false);
+        }
+        Ok(())
+    }
+    fn start_dma_rgb565_be(&mut self, pixels: &[Rgb565]) -> Result<(), Self::Error> {
+        self.busy = true;
+        self.bursts += 1;
+        self.dma_pixels += pixels.len() as u32;
+        Ok(())
+    }
+    fn wait_dma_idle(&mut self) -> Result<(), Self::Error> {
+        self.busy = false;
         Ok(())
     }
 }
@@ -331,14 +362,74 @@ pub extern "C" fn riscv_main() -> ! {
         qemu_exit(false);
     }
 
-    let mut report = FixedText::<128>::new();
+    // 4. CJK 4-bpp AA text + DMA2D-style 2D blitter + async ST7789 DMA ping-pong pipeline
+    let mut dma_drv = St7789Dma::new(
+        QemuSpiDma {
+            busy: false,
+            dma_pixels: 0,
+            bursts: 0,
+        },
+        NoPin,
+        NoPin,
+        St7789Config::catcat_284x240(),
+    );
+    dma_drv.init(&mut DummyDelay).unwrap();
+    let dma_bounds = dma_drv.bounds();
+    let mut dma_dmg = DamageList::<2>::with_bounds(dma_bounds);
+    dma_dmg.push(dma_bounds);
+    let mut ping = [Rgb565::BLACK; 284 * 4];
+    let mut pong = [Rgb565::BLACK; 284 * 4];
+    let mut dma2d = ChromArt2dSim::new(64);
+    let dma_stats = render_strips_accelerated_dma(
+        &dma_dmg,
+        Theme::DARK.bg,
+        &mut ping,
+        &mut pong,
+        &mut dma2d,
+        &mut dma_drv,
+        |c| {
+            let mut ui = Ui::new(c, dma_bounds, Theme::DARK, Input::default())
+                .with_font(&FONT_CJK_15_4BPP);
+            ui.col(Style::column().p(8).gap(6).bg(Theme::DARK.bg), |ui| {
+                ui.text_sized("嵌入式系统", &FONT_CJK_20_4BPP, Theme::DARK.text);
+                ui.badge("零堆内存", Tone::Success);
+                ui.paragraph("硬件加速与双缓冲乒乓传输，动画丝滑。", Some(200));
+                ui.with_scoped_font(&FONT_CJK_12_1BPP, |ui| {
+                    ui.label("波特律动");
+                });
+            });
+        },
+    )
+    .unwrap();
+    let spi = dma_drv.bus_mut();
+    if dma_stats.frame.flushes != 60
+        || dma_stats.dma_overlapped_strips != 59
+        || spi.dma_pixels != 284 * 240
+        || spi.bursts != 60
+        || spi.busy
+        || dma_stats.accel.hw_fills == 0
+        || dma_stats.accel.hw_alpha_blends == 0
+    {
+        uart_puts("[QEMU-RISCV32] FAIL: CJK + DMA2D + DMA ping-pong pipeline mismatch\n");
+        qemu_exit(false);
+    }
+
+    let mut report = FixedText::<192>::new();
     report.push_str("[QEMU-RISCV32] PASS: ST7789 full=");
     report.push_u32(full_stats.bytes);
     report.push_str("B delta=");
     report.push_u32(delta_stats.bytes);
     report.push_str("B idle=0B | SH1106+Anim+Icons=");
     report.push_u32(oled_stats.bytes);
-    report.push_str("B\n");
+    report.push_str("B | CJK+DMA2D fills=");
+    report.push_u32(dma_stats.accel.hw_fills);
+    report.push_str(" blends=");
+    report.push_u32(dma_stats.accel.hw_alpha_blends);
+    report.push_str(" pingpong=");
+    report.push_u32(dma_stats.dma_overlapped_strips);
+    report.push_str("/");
+    report.push_u32(dma_stats.frame.flushes);
+    report.push_str("\n");
     uart_puts(report.as_str());
 
     qemu_exit(true)
