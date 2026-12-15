@@ -20,8 +20,9 @@ use core::ptr::{read_volatile, write_volatile};
 use cpui_embedded::hal::{BitBangI2c, GpioKeypad, OledConfig, Ssd1306I2c};
 use cpui_embedded::pal::{AtomicClock, EmbeddedPal, InputTracker, Pal, PalEvent, elapsed_ms};
 use cpui_embedded::{
-    ButtonVariant, Canvas, Color, DamageList, FixedText, FrameStats, IRect, Input, MonoPageBuffer,
-    MonoPageSink, Style, Theme, Tone, Ui, render_mono_pages,
+    AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DialogAction, FixedText,
+    FrameStats, IRect, IconName, Input, MonoPageBuffer, MonoPageSink, StatusState, Style, Theme,
+    Tone, Ui, render_mono_pages,
 };
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{ErrorType, InputPin, OutputPin};
@@ -560,17 +561,36 @@ fn probe_oled_layout(delay: &mut SysTickDelay) -> Option<(PinLayout, u8)> {
     None
 }
 
+const OLED_LIST_ITEMS: [&str; 6] = [
+    "1.STM32C532 144MHz",
+    "2.SH1106 0x3D 94FPS",
+    "3.CPUI v0.3 Animator",
+    "4.298 Vector Icons",
+    "5.128B Stack / 0Heap",
+    "6.Smooth Glide List",
+];
+
 #[derive(Clone, Copy)]
 struct AppState {
     custom_title: FixedText<20>,
     tab: usize,
+    seg_mode: usize,
+    bus_sel: usize,
+    page_idx: usize,
     progress_px: u32,
     slider_val: i32,
+    gauge_pct: u8,
     radio_mode: u8,
+    anim_on: bool,
     auto_run: bool,
     turbo_fps: bool,
     inverted: bool,
+    drawer_open: bool,
+    tree_open: bool,
+    toast_open: bool,
+    dialog_open: bool,
     selected_row: usize,
+    scroll_row: usize,
     button_hits: u32,
     last_flush_bytes: u32,
     live_fps: u32,
@@ -585,12 +605,7 @@ struct SceneOut {
     hdr_rect: IRect,
     bar_rect: IRect,
     focusable_count: usize,
-    new_tab: usize,
-    new_auto: bool,
-    new_turbo: bool,
-    new_inverted: bool,
-    new_slider: i32,
-    new_radio: u8,
+    next: AppState,
     ran_bench: bool,
     mutated: bool,
 }
@@ -599,6 +614,7 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
     canvas: &mut C,
     screen: IRect,
     state: &AppState,
+    anim: Option<&mut (dyn AnimContext + 'static)>,
     input: Input,
     focus_idx: usize,
     adjust_delta: i32,
@@ -613,12 +629,7 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
         hdr_rect: IRect::EMPTY,
         bar_rect: IRect::EMPTY,
         focusable_count: 0,
-        new_tab: state.tab,
-        new_auto: state.auto_run,
-        new_turbo: state.turbo_fps,
-        new_inverted: state.inverted,
-        new_slider: state.slider_val,
-        new_radio: state.radio_mode,
+        next: *state,
         ran_bench: false,
         mutated: false,
     };
@@ -626,11 +637,20 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
     let mut ui = Ui::new(canvas, screen, theme, input)
         .with_focus(focus_idx)
         .with_adjust(adjust_delta);
-    // Zero outer border padding on 128x64 OLED so every single row fits inside y = 0..63 unclipped!
-    ui.col(Style::new().gap(2).bg(theme.bg), |ui| {
-        // y = 0..11: Top CPUI Tabs component ([DASH] | [COMP] | [WAVE])
+    if let Some(a) = anim {
+        ui = ui.with_animator(a);
+    }
+
+    // Zero outer border padding on 128x64 OLED so every single row fits inside y = 0..64 unclipped!
+    ui.col(Style::new().gap(1).bg(theme.bg), |ui| {
+        // y = 0..11: Top CPUI 4-Tab Bar with gliding 2px underline ([DASH | CTRL | TREE | DIAL])
         if ui
-            .tabs(&["DASH", "COMP", "WAVE"], &mut out.new_tab, 128, 11)
+            .tabs(
+                &["DASH", "CTRL", "TREE", "DIAL"],
+                &mut out.next.tab,
+                128,
+                11,
+            )
             .changed()
         {
             out.mutated = true;
@@ -638,125 +658,249 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
 
         match state.tab {
             0 => {
-                // y = 13..20: Header (7px)
-                let mut hdr = FixedText::<24>::new();
-                if !state.custom_title.is_empty() {
-                    hdr.push_str(state.custom_title.as_str());
-                } else {
-                    hdr.push_str("FPS:");
-                    hdr.push_u32(state.live_fps);
-                    hdr.push_str(" FL:");
-                    hdr.push_u32(state.last_flush_bytes);
-                    hdr.push_str("B @0x");
-                    hdr.push_hex_u32(state.i2c_addr as u32, 2);
-                }
-                out.hdr_rect = ui.label(hdr.as_str()).rect;
+                // y = 12..22: Vector Icons + Live Telemetry Header (10px)
+                out.hdr_rect = ui.row(Style::row().gap(3).h(10), |ui| {
+                    ui.icon(IconName::Cpu, 9, theme.text);
+                    let mut hdr = FixedText::<22>::new();
+                    if !state.custom_title.is_empty() {
+                        hdr.push_str(state.custom_title.as_str());
+                    } else {
+                        hdr.push_str("FPS:");
+                        hdr.push_u32(state.live_fps);
+                        hdr.push_str(" ");
+                        hdr.push_u32(state.last_flush_bytes);
+                        hdr.push_str("B 0x");
+                        hdr.push_hex_u32(state.i2c_addr as u32, 2);
+                    }
+                    ui.label(hdr.as_str());
+                    ui.icon(IconName::Wifi, 9, theme.text);
+                });
 
-                // y = 22..30: Progress bar (8px, inner width = 126px)
-                out.bar_rect = ui.bar_framed(128, 8, state.progress_px, theme.border).rect;
+                // y = 23..30: Smoothly easing framed progress bar (7px, inner width = 126px)
+                out.bar_rect = ui.bar_framed(128, 7, state.progress_px, theme.border).rect;
 
-                // y = 32..43: Action buttons (11px, 33+2+33+2+31+2+25 = 128px)
-                ui.row(Style::row().gap(2).h(11), |ui| {
-                    let auto_lbl = if state.auto_run { "PAUS" } else { "AUTO" };
-                    let turbo_lbl = if state.turbo_fps { "MAX!" } else { "66Hz" };
-                    if ui.button(auto_lbl, Style::new().w(33).h(11)).clicked() {
-                        out.new_auto = !state.auto_run;
+                // y = 31..42: Gliding Segmented Pill + Icon Benchmark Button + Smooth List Step (11px)
+                ui.row(Style::row().gap(1).h(11), |ui| {
+                    if ui
+                        .segmented(
+                            &["AUTO", "MAX", "TST"],
+                            &mut out.next.seg_mode,
+                            88,
+                            11,
+                        )
+                        .changed()
+                    {
+                        out.next.auto_run = out.next.seg_mode == 0 || out.next.seg_mode == 1;
+                        out.next.turbo_fps = out.next.seg_mode >= 1;
+                        out.next.toast_open = out.next.seg_mode == 2;
                         out.mutated = true;
                     }
                     if ui
-                        .button_variant("BNCH", ButtonVariant::Primary, Style::new().w(33).h(11))
+                        .icon_button(
+                            IconName::Rocket,
+                            "",
+                            ButtonVariant::Primary,
+                            Style::new().w(15).h(11),
+                        )
                         .clicked()
                     {
                         out.ran_bench = true;
                     }
-                    if ui.button(turbo_lbl, Style::new().w(31).h(11)).clicked() {
-                        out.new_turbo = !state.turbo_fps;
-                        out.mutated = true;
-                    }
-                    if ui.button("INV", Style::new().w(25).h(11)).clicked() {
-                        out.new_inverted = !state.inverted;
+                    if ui.button("NXT", Style::new().w(23).h(11)).clicked() {
+                        let next_sel = (state.selected_row + 1) % OLED_LIST_ITEMS.len();
+                        out.next.selected_row = next_sel;
+                        out.next.scroll_row = next_sel.saturating_sub(1).min(OLED_LIST_ITEMS.len() - 2);
                         out.mutated = true;
                     }
                 });
 
-                // y = 45..63: 2-row list (2 * 9 = 18px -> y1 = 63, zero bottom clipping!)
-                let mut r0 = FixedText::<24>::new();
-                r0.push_str("FULL:");
-                r0.push_u32(state.full_max_fps);
-                r0.push_str(" BAR:");
-                r0.push_u32(state.bar_max_fps);
-
-                let mut r1 = FixedText::<24>::new();
-                r1.push_str("KEY:");
-                r1.push_u32(state.button_hits);
-                r1.push_str(" 144MHz/0HEAP");
-
-                let rows = [r0.as_str(), r1.as_str()];
-                ui.list(&rows, 0, state.selected_row % 2, 2, 9, Some(128));
+                // y = 43..61: Smooth pixel-gliding virtualized List + Scrollbar (2 * 9 = 18px -> y1 = 61!)
+                let (_, hit) = ui.list(
+                    &OLED_LIST_ITEMS,
+                    state.scroll_row,
+                    state.selected_row,
+                    2,
+                    9,
+                    Some(128),
+                );
+                if let Some(idx) = hit {
+                    out.next.selected_row = idx;
+                    out.mutated = true;
+                }
             }
             1 => {
-                // y = 13..24: Switch + Checkbox + Badge (11px)
-                ui.row(Style::row().gap(4).h(11), |ui| {
-                    if ui.switch("AUTO", &mut out.new_auto).changed() {
+                // y = 12..23: Animated Switch + Animated Checkbox + Avatar w/ Status Dot (11px)
+                ui.row(Style::row().gap(3).h(11), |ui| {
+                    if ui.switch("ANIM", &mut out.next.anim_on).changed() {
                         out.mutated = true;
                     }
-                    if ui.checkbox("INV", &mut out.new_inverted).changed() {
+                    if ui.checkbox("INV", &mut out.next.inverted).changed() {
                         out.mutated = true;
                     }
-                    ui.badge("OK", Tone::Success);
+                    ui.avatar(
+                        "QT",
+                        if state.anim_on {
+                            StatusState::Online
+                        } else {
+                            StatusState::Offline
+                        },
+                    );
                 });
 
-                // y = 26..37: Slider (11px)
-                ui.row(Style::row().gap(4).h(11), |ui| {
-                    ui.label("SLD");
-                    if ui.slider(102, &mut out.new_slider, 0..=126).changed() {
-                        out.mutated = true;
-                    }
-                });
-
-                // y = 39..50: Radio group (11px)
-                ui.row(Style::row().gap(4).h(11), |ui| {
-                    if ui.radio("400K", &mut out.new_radio, 0).changed() {
-                        out.new_turbo = false;
-                        out.mutated = true;
-                    }
-                    if ui.radio("TURBO", &mut out.new_radio, 1).changed() {
-                        out.new_turbo = true;
+                // y = 24..35: Settings Vector Icon + Gliding Slider (11px)
+                ui.row(Style::row().gap(3).h(11), |ui| {
+                    ui.icon(IconName::Settings, 10, theme.text);
+                    if ui.slider(115, &mut out.next.slider_val, 0..=126).changed() {
+                        out.next.progress_px = out.next.slider_val as u32;
+                        out.next.gauge_pct = ((out.next.slider_val * 100) / 126) as u8;
                         out.mutated = true;
                     }
                 });
 
-                // y = 52..63: Steps (11px -> y1 = 63, zero bottom clipping!)
-                ui.steps(&["PAL", "UI", "SYNC"], 2, 128);
+                // y = 36..49: Animated Select Combo (`BUS [< FM+ 1.5M >]`, 13px)
+                if ui
+                    .select(
+                        "BUS",
+                        &["I2C 400K", "FM+ 1.5M", "TURBO MAX"],
+                        &mut out.next.bus_sel,
+                        128,
+                    )
+                    .changed()
+                {
+                    out.next.turbo_fps = out.next.bus_sel >= 1;
+                    out.mutated = true;
+                }
+
+                // y = 50..62: Gliding Pagination Bar (`[<] 1 [2] 3 4 [>]`, 12px -> y1 = 62!)
+                if ui.pagination(&mut out.next.page_idx, 5, 128).changed() {
+                    out.mutated = true;
+                }
+            }
+            2 => {
+                // y = 12..38: Animated Collapsible Drawer (rotating chevron + clipped height reveal!)
+                if ui
+                    .collapsible("SYS DRAWER", &mut out.next.drawer_open, 14, |ui| {
+                        ui.row(Style::row().gap(4).h(11), |ui| {
+                            if ui.radio("400K", &mut out.next.radio_mode, 0).changed() {
+                                out.next.turbo_fps = false;
+                                out.mutated = true;
+                            }
+                            if ui.radio("MAX", &mut out.next.radio_mode, 1).changed() {
+                                out.next.turbo_fps = true;
+                                out.mutated = true;
+                            }
+                            ui.badge("OK", Tone::Success);
+                        });
+                    })
+                    .changed()
+                {
+                    out.mutated = true;
+                }
+
+                // Hierarchical Tree View (pushed down smoothly as collapsible expands!)
+                if ui
+                    .tree_item(0, "crates/cpui", true, &mut out.next.tree_open, false)
+                    .changed()
+                {
+                    out.mutated = true;
+                }
+                if !state.drawer_open && state.tree_open {
+                    let mut leaf = false;
+                    ui.tree_item(1, "motion.rs", false, &mut leaf, true);
+                }
+
+                // Bottom row: Steps + Modal Dialog Trigger (`<= 63px`)
+                ui.row(Style::row().gap(2).h(11), |ui| {
+                    ui.steps(&["PAL", "ANIM"], usize::from(state.anim_on), 82);
+                    if ui
+                        .icon_button(
+                            IconName::FloatingWindow,
+                            "DLG",
+                            ButtonVariant::Primary,
+                            Style::new().w(44).h(11),
+                        )
+                        .clicked()
+                    {
+                        out.next.dialog_open = true;
+                        out.mutated = true;
+                    }
+                });
             }
             _ => {
-                // y = 13..24: Spinner + Label (11px)
-                ui.row(Style::row().gap(4).h(11), |ui| {
-                    ui.spinner(state.wave_phase);
-                    ui.label("CPUI CANVAS WAVE");
+                // Tab 3 (`DIAL`): 240° Spring Gauge + Rotating Loader Icon + Skeleton + Waveform!
+                ui.row(Style::row().gap(4).h(38), |ui| {
+                    let mut pct_txt = FixedText::<8>::new();
+                    pct_txt.push_u32(state.gauge_pct as u32);
+                    pct_txt.push_str("%");
+                    ui.gauge(38, state.gauge_pct, pct_txt.as_str());
+
+                    ui.col(Style::new().w(86).h(38).gap(2), |ui| {
+                        ui.row(Style::row().gap(3).h(11), |ui| {
+                            let angle = ((state.wave_phase * 24) % 360) as f32;
+                            ui.icon_rotated(IconName::Loader, 10, angle, theme.text);
+                            if ui
+                                .button_variant(
+                                    "+25%",
+                                    ButtonVariant::Primary,
+                                    Style::new().w(34).h(11),
+                                )
+                                .clicked()
+                            {
+                                out.next.gauge_pct = match state.gauge_pct {
+                                    0..=24 => 35,
+                                    25..=49 => 65,
+                                    50..=79 => 95,
+                                    _ => 15,
+                                };
+                                out.mutated = true;
+                            }
+                            if ui.button("TST", Style::new().w(26).h(11)).clicked() {
+                                out.next.toast_open = !state.toast_open;
+                                out.mutated = true;
+                            }
+                        });
+                        ui.skeleton(86, 9, state.wave_phase);
+                        let phase = state.wave_phase as i32;
+                        ui.canvas_area(86, 13, |c, r, th| {
+                            c.stroke_rect(r, 1, th.border);
+                            let mid_y = r.y0 + r.height() / 2;
+                            for dx in 1..(r.width() - 1) {
+                                let t = (dx * 2 + phase * 3).rem_euclid(20);
+                                let tri = if t < 10 { t - 5 } else { 15 - t };
+                                let py = (mid_y + tri).clamp(r.y0 + 1, r.y1 - 2);
+                                c.set_pixel(r.x0 + dx, py, th.accent);
+                            }
+                        });
+                    });
                 });
-                // y = 26..43: Live waveform canvas (17px)
-                let phase = state.wave_phase as i32;
-                ui.canvas_area(128, 17, |c, r, th| {
-                    c.stroke_rect(r, 1, th.border);
-                    let mid_y = r.y0 + r.height() / 2;
-                    c.draw_hline(r.x0 + 1, mid_y, r.width() - 2, th.border);
-                    for dx in 1..(r.width() - 1) {
-                        let t = (dx * 2 + phase * 3).rem_euclid(28);
-                        let tri = if t < 14 { t - 7 } else { 21 - t };
-                        let py = (mid_y + tri).clamp(r.y0 + 1, r.y1 - 2);
-                        c.fill_rect(IRect::new(r.x0 + dx, py, 1, 2), th.accent);
-                    }
+
+                // y = 51..62: Badge + Silicon Benchmark Readout (11px -> y1 = 62!)
+                ui.row(Style::row().gap(3).h(11), |ui| {
+                    ui.badge("0HEAP", Tone::Success);
+                    let mut f_txt = FixedText::<18>::new();
+                    f_txt.push_u32(state.full_max_fps);
+                    f_txt.push_str("/");
+                    f_txt.push_u32(state.bar_max_fps);
+                    f_txt.push_str("FPS");
+                    ui.label(f_txt.as_str());
                 });
-                // y = 45..64: Table (1 header + 1 row @ 9px = 19px -> y1 = 64, 7px font 100% visible!)
-                let mut f_txt = FixedText::<14>::new();
-                f_txt.push_u32(state.full_max_fps);
-                f_txt.push_str("/");
-                f_txt.push_u32(state.bar_max_fps);
-                ui.table(&["FULL/BAR", "FPS"], &[["1KB / 1B", f_txt.as_str()]], 128, 9);
             }
         }
     });
+
+    // Floating spring-animated Toast & Modal Dialog overlays!
+    ui.toast(state.toast_open, Tone::Success, "CPUI 0.3 ANIM OK", screen);
+    let dlg_act = ui.dialog(
+        &mut out.next.dialog_open,
+        "CPUI 0.3 MODAL",
+        "144MHz Zero-Heap",
+        screen,
+    );
+    if dlg_act != DialogAction::None {
+        out.next.toast_open = dlg_act == DialogAction::Confirmed;
+        out.mutated = true;
+    }
+
     out.focusable_count = ui.focusable_count();
     out
 }
@@ -783,13 +927,12 @@ fn run_hardware_fps_benchmark(
         let mut dmg = DamageList::<2>::with_bounds(screen);
         dmg.push(screen);
         let ok = render_mono_pages(&dmg, 64, Color::BLACK, &mut page_buf, oled, |c| {
-            let _ = draw_c532_oled(c, screen, state, Input::default(), focus_idx, 0);
+            let _ = draw_c532_oled(c, screen, state, None, Input::default(), focus_idx, 0);
         })
         .is_ok();
         if ok {
             best_half_ns = candidate_ns;
         } else {
-            // Recover bus if candidate exceeded wire pull-up rise time
             let mut d = SysTickDelay;
             oled.bus_mut().set_half_period_ns(1250);
             d.delay_ms(2);
@@ -798,8 +941,10 @@ fn run_hardware_fps_benchmark(
     }
 
     // 2. Measure at 400 kHz Standard Fast-Mode (`half_period_ns = 1250`) AND Max ACKed Turbo Mode
-    for &(label, half_ns) in &[("400kHz Fast-Mode", 1250u32), ("Max Zero-NACK Turbo", best_half_ns)]
-    {
+    for &(label, half_ns) in &[
+        ("400kHz Fast-Mode", 1250u32),
+        ("Max Zero-NACK Turbo", best_half_ns),
+    ] {
         oled.bus_mut().set_half_period_ns(half_ns);
 
         // Workload A: Full 128x64 UI redraw (1024 B/frame, 8 pages)
@@ -812,7 +957,7 @@ fn run_hardware_fps_benchmark(
         for i in 0..full_frames {
             state.progress_px = (i * 3) % 122;
             let _ = render_mono_pages(&full_dmg, 64, Color::BLACK, &mut page_buf, oled, |c| {
-                let s = draw_c532_oled(c, screen, state, Input::default(), focus_idx, 0);
+                let s = draw_c532_oled(c, screen, state, None, Input::default(), focus_idx, 0);
                 bar_rect = s.bar_rect;
                 hdr_rect = s.hdr_rect;
             });
@@ -820,7 +965,7 @@ fn run_hardware_fps_benchmark(
         let full_us = (now_us() - t0).max(1);
         let full_fps = ((full_frames as u64) * 1_000_000 / full_us) as u32;
 
-        // Workload B: Header label counter update (1 page, ~90 B/frame)
+        // Workload B: Header label counter update (1-2 pages, ~96 B/frame)
         let mut lbl_dmg = DamageList::<2>::with_bounds(screen);
         lbl_dmg.push(IRect::new(hdr_rect.x0, hdr_rect.y0, 96, hdr_rect.height()));
         let lbl_frames = 120u32;
@@ -828,13 +973,13 @@ fn run_hardware_fps_benchmark(
         for i in 0..lbl_frames {
             state.live_fps = 100 + i;
             let _ = render_mono_pages(&lbl_dmg, 64, Color::BLACK, &mut page_buf, oled, |c| {
-                let _ = draw_c532_oled(c, screen, state, Input::default(), focus_idx, 0);
+                let _ = draw_c532_oled(c, screen, state, None, Input::default(), focus_idx, 0);
             });
         }
         let lbl_us = (now_us() - t1).max(1);
         let lbl_fps = ((lbl_frames as u64) * 1_000_000 / lbl_us) as u32;
 
-        // Workload C: Progress bar +-1px delta (`IRect::bar_damage`, 2 pages x 1 byte = 2 B/frame!)
+        // Workload C: Progress bar +-1px delta (`IRect::bar_damage`, 1-2 pages x 1 byte!)
         let bar_frames = 240u32;
         let mut prev = 0u32;
         let mut dir = 1i32;
@@ -857,7 +1002,7 @@ fn run_hardware_fps_benchmark(
                 bd.push(r);
             }
             if let Ok(st) = render_mono_pages(&bd, 64, Color::BLACK, &mut page_buf, oled, |c| {
-                let _ = draw_c532_oled(c, screen, state, Input::default(), focus_idx, 0);
+                let _ = draw_c532_oled(c, screen, state, None, Input::default(), focus_idx, 0);
             }) {
                 last_bar_bytes = st.bytes;
             }
@@ -881,7 +1026,7 @@ fn run_hardware_fps_benchmark(
         line.push_u32(full_fps);
         line.push_str(" FPS (");
         line.push_u32((full_us / full_frames as u64) as u32);
-        line.push_str("us) | Label(96B)=");
+        line.push_str("us) | Label=");
         line.push_u32(lbl_fps);
         line.push_str(" FPS | +1px Bar(");
         line.push_u32(last_bar_bytes);
@@ -896,7 +1041,12 @@ fn run_hardware_fps_benchmark(
     best_half_ns
 }
 
-fn dump_ascii_preview(screen: IRect, state: &AppState, focus_idx: usize) {
+fn dump_ascii_preview(
+    screen: IRect,
+    state: &AppState,
+    anim: &mut Animator<40, 12>,
+    focus_idx: usize,
+) {
     struct AsciiDumpSink {
         page_buf_copy: [u8; 128],
     }
@@ -931,7 +1081,15 @@ fn dump_ascii_preview(screen: IRect, state: &AppState, focus_idx: usize) {
             &mut page_buf,
             &mut sink,
             |c: &mut MonoPageBuffer<'_>| {
-                let _ = draw_c532_oled(c, screen, state, Input::default(), focus_idx, 0);
+                let _ = draw_c532_oled(
+                    c,
+                    screen,
+                    state,
+                    Some(anim),
+                    Input::default(),
+                    focus_idx,
+                    0,
+                );
             },
         );
         for pair in 0..4usize {
@@ -971,7 +1129,7 @@ fn parse_u32_ascii(bytes: &[u8]) -> Option<u32> {
     Some(val)
 }
 
-/// Parses Desktop Simulator Hot-Reload packets (`!T:HELLO`, `!P:80`, `!I:1`, `!A:0`).
+/// Parses Desktop Simulator Hot-Reload packets (`!T:HELLO`, `!P:80`, `!I:1`, `!A:0`, `!M:0..3`).
 fn apply_hot_sync_command(cmd: &[u8], state: &mut AppState) -> bool {
     if cmd.len() < 3 || cmd[0] != b'!' || cmd[2] != b':' {
         return false;
@@ -987,7 +1145,7 @@ fn apply_hot_sync_command(cmd: &[u8], state: &mut AppState) -> bool {
         }
         b'P' => {
             if let Some(v) = parse_u32_ascii(arg) {
-                state.progress_px = v.min(120);
+                state.progress_px = v.min(126);
                 return true;
             }
             false
@@ -1008,12 +1166,12 @@ fn apply_hot_sync_command(cmd: &[u8], state: &mut AppState) -> bool {
         }
         b'M' => {
             if let Some(v) = parse_u32_ascii(arg) {
-                state.tab = (v as usize).min(2);
+                state.tab = (v as usize).min(3);
                 return true;
             }
             false
         }
-        _ => false,
+        _ => false
     }
 }
 
@@ -1036,7 +1194,7 @@ fn firmware_main() -> ! {
     delay.delay_ms(40);
 
     uart_write_str("\r\n========================================================\r\n");
-    uart_write_str(" cpui-embedded // STM32C532CCT6 + OLED_1.3 TURBO + SYNC\r\n");
+    uart_write_str(" cpui-embedded v0.3 // STM32C532 + CPUI ANIMATED WIDGETS\r\n");
     uart_write_str("========================================================\r\n");
 
     let mut wait_ticks = 0u32;
@@ -1068,7 +1226,6 @@ fn firmware_main() -> ! {
         uart_write_str(msg.as_str());
     }
 
-    // Push-pull SCL (`PA7`) + open-drain SDA (`PB2`) + clock_stretch disabled (SH1106/CH1116 SCL is input-only)
     let scl = layout.scl.into_fast_push_pull_high();
     let sda = layout.sda.into_open_drain_pullup();
     let i2c = BitBangI2c::fast_mode_400khz(scl, sda, delay).with_clock_stretch(false);
@@ -1104,13 +1261,23 @@ fn firmware_main() -> ! {
     let mut state = AppState {
         custom_title: FixedText::new(),
         tab: 0,
-        progress_px: 48,
+        seg_mode: 1,
+        bus_sel: 2,
+        page_idx: 0,
+        progress_px: 64,
         slider_val: 72,
+        gauge_pct: 76,
         radio_mode: 1,
+        anim_on: true,
         auto_run: true,
         turbo_fps: true,
         inverted: false,
+        drawer_open: false,
+        tree_open: true,
+        toast_open: false,
+        dialog_open: false,
         selected_row: 0,
+        scroll_row: 0,
         button_hits: 0,
         last_flush_bytes: 1024,
         live_fps: 0,
@@ -1126,21 +1293,18 @@ fn firmware_main() -> ! {
 
     let mut pal = EmbeddedPal::new(screen, oled, keypad, &CLOCK);
     let mut tracker = InputTracker::new();
+    let mut animator = Animator::<40, 12>::new();
 
     let mut page_buf = [0u8; 128];
-    let mut damage = DamageList::<8>::with_bounds(screen);
+    let mut damage = DamageList::<12>::with_bounds(screen);
 
+    animator.begin_frame(pal.now_ms());
     damage.push(screen);
     let mut last_scene = SceneOut {
         hdr_rect: IRect::EMPTY,
         bar_rect: IRect::EMPTY,
-        focusable_count: 7,
-        new_tab: 0,
-        new_auto: true,
-        new_turbo: true,
-        new_inverted: false,
-        new_slider: 72,
-        new_radio: 1,
+        focusable_count: 8,
+        next: state,
         ran_bench: false,
         mutated: false,
     };
@@ -1151,7 +1315,15 @@ fn firmware_main() -> ! {
         &mut page_buf,
         pal.display(),
         |canvas| {
-            last_scene = draw_c532_oled(canvas, screen, &state, Input::default(), 0, 0);
+            last_scene = draw_c532_oled(
+                canvas,
+                screen,
+                &state,
+                Some(&mut animator),
+                Input::default(),
+                0,
+                0,
+            );
         },
     ) {
         state.last_flush_bytes = stats.bytes;
@@ -1160,7 +1332,9 @@ fn firmware_main() -> ! {
     tracker.sync_focusable_count(last_scene.focusable_count);
     damage.clear();
 
-    uart_write_str("[READY] Keys: u/d/o/b/1/2/3/p | Hot-Sync: !T: !P: !I: !A: !M:\r\n");
+    uart_write_str(
+        "[READY] Keys: 1/2/3/4 tabs | u/d/o/+/- | n=list | t=toast | c=drawer | m=dialog | g=gauge | b=bench | p=mirror\r\n",
+    );
 
     let mut last_keypad_ms = pal.now_ms();
     let mut last_anim_ms = last_keypad_ms;
@@ -1169,6 +1343,7 @@ fn firmware_main() -> ! {
     let mut fps_frames = 0u32;
     let mut led_on = true;
     let mut sweep_dir: i32 = 1;
+    let mut prev_was_animating = false;
 
     let mut cmd_buf = [0u8; 40];
     let mut cmd_len = 0usize;
@@ -1238,8 +1413,42 @@ fn firmware_main() -> ! {
                         state.tab = 2;
                         hot_synced = true;
                     }
+                    b'4' => {
+                        state.tab = 3;
+                        hot_synced = true;
+                    }
+                    b'n' => {
+                        let next_sel = (state.selected_row + 1) % OLED_LIST_ITEMS.len();
+                        state.selected_row = next_sel;
+                        state.scroll_row =
+                            next_sel.saturating_sub(1).min(OLED_LIST_ITEMS.len() - 2);
+                        hot_synced = true;
+                    }
+                    b't' => {
+                        state.toast_open = !state.toast_open;
+                        hot_synced = true;
+                    }
+                    b'c' => {
+                        state.drawer_open = !state.drawer_open;
+                        hot_synced = true;
+                    }
+                    b'm' => {
+                        state.dialog_open = !state.dialog_open;
+                        hot_synced = true;
+                    }
+                    b'g' => {
+                        state.gauge_pct = match state.gauge_pct {
+                            0..=24 => 40,
+                            25..=54 => 75,
+                            55..=84 => 98,
+                            _ => 18,
+                        };
+                        hot_synced = true;
+                    }
                     b'b' => trigger_bench = true,
-                    b'p' => dump_ascii_preview(screen, &state, tracker.focus_index()),
+                    b'p' => {
+                        dump_ascii_preview(screen, &state, &mut animator, tracker.focus_index())
+                    }
                     _ => {}
                 }
             }
@@ -1251,11 +1460,10 @@ fn firmware_main() -> ! {
 
         if frame.interacted {
             state.button_hits = state.button_hits.wrapping_add(1);
-            state.selected_row = tracker.focus_index() % 2;
             full_dirty = true;
         }
 
-        if state.tab == 2 && (state.turbo_fps || elapsed_ms(now, last_anim_ms) >= 30) {
+        if state.tab == 3 && elapsed_ms(now, last_anim_ms) >= 32 {
             last_anim_ms = now;
             state.wave_phase = state.wave_phase.wrapping_add(1);
             full_dirty = true;
@@ -1288,16 +1496,22 @@ fn firmware_main() -> ! {
         }
 
         damage.clear();
+        // Collect dirty rects from widgets still mid-transition BEFORE `begin_frame` clears them!
+        if animator.is_animating() && elapsed_ms(now, last_anim_ms) >= 12 {
+            last_anim_ms = now;
+            if state.tab == 2 {
+                // Collapsible pushes siblings below it vertically, so refresh full 128x64 column cleanly
+                damage.push(screen);
+            } else {
+                animator.collect_damage(&mut damage);
+            }
+        }
+
         if full_dirty || frame.redraw_requested {
             damage.push(screen);
         } else if state.tab == 0 {
             if hdr_dirty && !last_scene.hdr_rect.is_empty() {
-                damage.push(IRect::new(
-                    last_scene.hdr_rect.x0,
-                    last_scene.hdr_rect.y0,
-                    124,
-                    last_scene.hdr_rect.height(),
-                ));
+                damage.push(last_scene.hdr_rect);
             }
             if state.progress_px != old_progress
                 && let Some(bar_dmg) = last_scene
@@ -1309,8 +1523,15 @@ fn firmware_main() -> ! {
         }
 
         if damage.is_empty() && !trigger_bench {
+            if prev_was_animating && !animator.is_animating() {
+                prev_was_animating = false;
+                uart_write_str("[ANIM:SETTLED] transition complete -> 0 B/frame idle\r\n");
+            }
             continue;
         }
+
+        animator.set_motion_scale(if state.anim_on { 1.0 } else { 0.0 });
+        animator.begin_frame(now);
 
         let clear = if state.inverted {
             Color::WHITE
@@ -1319,11 +1540,19 @@ fn firmware_main() -> ! {
         };
 
         let mut actions = last_scene;
+        actions.next = state;
         actions.ran_bench = false;
         actions.mutated = false;
         let mut first_page = true;
 
         if !damage.is_empty() {
+            // Note: on Tab 0 auto-sweep, feed `None` for bar-only delta frames so 3,358 FPS 1-px bar
+            // sweep stays direct, and feed `Some(&mut animator)` on all interactive / multi-widget frames!
+            let bar_only_fast = state.tab == 0
+                && !full_dirty
+                && !animator.is_animating()
+                && !state.toast_open
+                && !state.dialog_open;
             let res = render_mono_pages(
                 &damage,
                 64,
@@ -1338,18 +1567,18 @@ fn firmware_main() -> ! {
                     };
                     let adj = if first_page { frame.adjust_delta } else { 0 };
                     first_page = false;
+                    let anim_opt: Option<&mut (dyn AnimContext + 'static)> = if bar_only_fast {
+                        None
+                    } else {
+                        Some(&mut animator)
+                    };
                     let scene =
-                        draw_c532_oled(canvas, screen, &state, ui_in, frame.focus_index, adj);
+                        draw_c532_oled(canvas, screen, &state, anim_opt, ui_in, frame.focus_index, adj);
                     actions.hdr_rect = scene.hdr_rect;
                     actions.bar_rect = scene.bar_rect;
                     actions.focusable_count = scene.focusable_count;
                     if scene.mutated {
-                        actions.new_tab = scene.new_tab;
-                        actions.new_auto = scene.new_auto;
-                        actions.new_turbo = scene.new_turbo;
-                        actions.new_inverted = scene.new_inverted;
-                        actions.new_slider = scene.new_slider;
-                        actions.new_radio = scene.new_radio;
+                        actions.next = scene.next;
                         actions.mutated = true;
                     }
                     actions.ran_bench |= scene.ran_bench;
@@ -1369,20 +1598,13 @@ fn firmware_main() -> ! {
 
         let mut state_mutated = false;
         if last_scene.mutated {
-            state.tab = last_scene.new_tab;
-            state.auto_run = last_scene.new_auto;
-            if state.turbo_fps != last_scene.new_turbo {
-                state.turbo_fps = last_scene.new_turbo;
-                state.radio_mode = state.turbo_fps as u8;
+            let old_turbo = state.turbo_fps;
+            state = last_scene.next;
+            if state.turbo_fps != old_turbo {
                 pal.display()
                     .bus_mut()
                     .set_half_period_ns(if state.turbo_fps { turbo_half_ns } else { 1250 });
-            } else {
-                state.radio_mode = last_scene.new_radio;
             }
-            state.inverted = last_scene.new_inverted;
-            state.slider_val = last_scene.new_slider;
-            state.progress_px = (state.slider_val as u32).min(122);
             state_mutated = true;
         }
         if last_scene.ran_bench || trigger_bench {
@@ -1405,6 +1627,8 @@ fn firmware_main() -> ! {
             } else {
                 Color::BLACK
             };
+            animator.set_motion_scale(if state.anim_on { 1.0 } else { 0.0 });
+            animator.begin_frame(pal.now_ms());
             damage.clear();
             damage.push(screen);
             if let Ok(stats) = render_mono_pages(
@@ -1418,6 +1642,7 @@ fn firmware_main() -> ! {
                         canvas,
                         screen,
                         &state,
+                        Some(&mut animator),
                         Input::default(),
                         frame.focus_index,
                         0,
@@ -1428,5 +1653,6 @@ fn firmware_main() -> ! {
                 tracker.sync_focusable_count(last_scene.focusable_count);
             }
         }
+        prev_was_animating = prev_was_animating || animator.is_animating();
     }
 }

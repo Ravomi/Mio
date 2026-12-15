@@ -59,9 +59,17 @@ impl IconName {
     /// assert!((place.side - side).abs() <= 1.0);
     /// assert!(place.offset.0.abs() <= 1.0 && place.offset.1.abs() <= 1.0);
     /// ```
+    #[inline]
     #[must_use]
     pub fn placement(self, side: f32, width: f32) -> Placement {
-        let (size, offset) = fit(&self.shapes(), side, width);
+        Self::placement_for_shapes(&self.shapes(), side, width)
+    }
+
+    /// Computes physical pixel [`Placement`] directly from an icon's [`crate::Shape`] slice so
+    /// callers that already resolved `icon.shapes()` at compile time never pull in unused icons.
+    #[must_use]
+    pub fn placement_for_shapes(shapes: &[crate::Shape], side: f32, width: f32) -> Placement {
+        let (size, offset) = fit(shapes, side, width);
         Placement {
             side: size * side,
             offset,
@@ -153,7 +161,7 @@ impl Stems {
 
 /// The size and the move, in physical pixels, that put most of the straight edges of `shapes`,
 /// drawn `side` physical pixels across from a whole pixel, on whole pixels.
-fn fit(shapes: &crate::Shapes, side: f32, width: f32) -> (f32, (f32, f32)) {
+fn fit(shapes: &[crate::Shape], side: f32, width: f32) -> (f32, (f32, f32)) {
     let none = Stems {
         items: [(0.0, 0.0); MAX_SHAPES],
         len: 0,

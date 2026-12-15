@@ -16,8 +16,8 @@ use core::ptr::write_volatile;
 use cpui_embedded::hal::{NoPin, OledConfig, Ssd1306I2c, St7789, St7789Config};
 use cpui_embedded::pal::{Clock, EmbeddedPal, InputTracker, NullInput, Pal, PalEvent};
 use cpui_embedded::{
-    ButtonVariant, Canvas, Color, DamageList, FixedText, IRect, Input, Rgb565, Style, Theme, Tone,
-    Ui, render_mono_pages, render_strips,
+    Animator, ButtonVariant, Canvas, Color, DamageList, FixedText, IRect, IconName, Input, Rgb565,
+    Style, Theme, Tone, Ui, render_mono_pages, render_strips,
 };
 use embedded_hal::delay::DelayNs;
 use embedded_hal::i2c::{ErrorType as I2cErrType, I2c, Operation as I2cOp};
@@ -255,12 +255,88 @@ pub extern "C" fn riscv_main() -> ! {
         qemu_exit(false);
     }
 
+    // 3. Verify Zero-Heap Animator + Vector Icons + Collapsible + Spring Gauge + Toast settle-to-idle!
+    let mut anim = Animator::<24, 8>::new();
+    let mut drawer = false;
+    anim.begin_frame(0);
+    let _ = render_mono_pages(
+        &oled_dmg,
+        64,
+        Color::BLACK,
+        &mut page_buf,
+        &mut oled,
+        |c| {
+            let mut ui = Ui::new(c, oled_bounds, Theme::MONO, Input::default()).with_animator(&mut anim);
+            ui.icon(IconName::Cpu, 10, Theme::MONO.text);
+            ui.collapsible("SYS", &mut drawer, 14, |ui| {
+                ui.label("OPEN");
+            });
+            ui.gauge(32, 50, "50%");
+            ui.toast(false, Tone::Success, "OK", oled_bounds);
+        },
+    )
+    .unwrap();
+    if anim.is_animating() {
+        uart_puts("[QEMU-RISCV32] FAIL: initial Animator mount must be settled\n");
+        qemu_exit(false);
+    }
+
+    drawer = true;
+    anim.begin_frame(20);
+    let _ = render_mono_pages(
+        &oled_dmg,
+        64,
+        Color::BLACK,
+        &mut page_buf,
+        &mut oled,
+        |c| {
+            let mut ui = Ui::new(c, oled_bounds, Theme::MONO, Input::default()).with_animator(&mut anim);
+            ui.icon(IconName::Cpu, 10, Theme::MONO.text);
+            ui.collapsible("SYS", &mut drawer, 14, |ui| {
+                ui.label("OPEN");
+            });
+            ui.gauge(32, 90, "90%");
+            ui.toast(true, Tone::Success, "OK", oled_bounds);
+        },
+    )
+    .unwrap();
+    if !anim.is_animating() {
+        uart_puts("[QEMU-RISCV32] FAIL: Animator did not start transition\n");
+        qemu_exit(false);
+    }
+
+    for ms in [100u32, 200, 300, 400] {
+        anim.begin_frame(ms);
+        let _ = render_mono_pages(
+            &oled_dmg,
+            64,
+            Color::BLACK,
+            &mut page_buf,
+            &mut oled,
+            |c| {
+                let mut ui =
+                    Ui::new(c, oled_bounds, Theme::MONO, Input::default()).with_animator(&mut anim);
+                ui.icon(IconName::Cpu, 10, Theme::MONO.text);
+                ui.collapsible("SYS", &mut drawer, 14, |ui| {
+                    ui.label("OPEN");
+                });
+                ui.gauge(32, 90, "90%");
+                ui.toast(true, Tone::Success, "OK", oled_bounds);
+            },
+        )
+        .unwrap();
+    }
+    if anim.is_animating() {
+        uart_puts("[QEMU-RISCV32] FAIL: Animator did not settle back to 0B idle\n");
+        qemu_exit(false);
+    }
+
     let mut report = FixedText::<128>::new();
     report.push_str("[QEMU-RISCV32] PASS: ST7789 full=");
     report.push_u32(full_stats.bytes);
     report.push_str("B delta=");
     report.push_u32(delta_stats.bytes);
-    report.push_str("B idle=0B | SH1106 full=");
+    report.push_str("B idle=0B | SH1106+Anim+Icons=");
     report.push_u32(oled_stats.bytes);
     report.push_str("B\n");
     uart_puts(report.as_str());

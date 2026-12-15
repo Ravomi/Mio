@@ -250,6 +250,45 @@ macro_rules! icons {
                     $(IconName::$name => &[$($keyword),*],)*
                 }
             }
+
+            /// The icon's strokes.
+            ///
+            /// Each icon's geometry is emitted into its own static slice so `--gc-sections` and LTO
+            /// automatically dead-code-eliminate unused icons on `#![no_std]` MCU firmwares!
+            ///
+            /// # Examples
+            ///
+            /// ```
+            /// use cpui_icons::{IconName, Shape};
+            ///
+            /// let close = IconName::Close.shapes();
+            /// assert_eq!(close.len(), 2);
+            /// assert!(matches!(close[0], Shape::Line { .. }));
+            /// ```
+            #[inline]
+            pub fn shapes(self) -> Shapes {
+                match self {
+                    $(IconName::$name => {
+                        const LEN: usize = {
+                            let mut d = Drawing::EMPTY;
+                            draw(IconName::$name, &mut d);
+                            d.len
+                        };
+                        static ITEMS: [Shape; LEN] = {
+                            let mut d = Drawing::EMPTY;
+                            draw(IconName::$name, &mut d);
+                            let mut out = [Drawing::EMPTY.items[0]; LEN];
+                            let mut i = 0;
+                            while i < LEN {
+                                out[i] = d.items[i];
+                                i += 1;
+                            }
+                            out
+                        };
+                        Shapes(&ITEMS)
+                    })*
+                }
+            }
         }
     };
 }
@@ -553,62 +592,6 @@ icons! {
     ZoomIn { "A magnifier with a plus: zoom in.", ["zoom", "magnify", "enlarge", "bigger"], Actions }
     ZoomOut { "A magnifier with a minus: zoom out.", ["zoom", "magnify", "reduce", "smaller"], Actions }
 }
-
-impl IconName {
-    /// The icon's strokes.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use cpui_icons::{IconName, Shape};
-    ///
-    /// let close = IconName::Close.shapes();
-    /// assert_eq!(close.len(), 2);
-    /// assert!(matches!(close[0], Shape::Line { .. }));
-    /// ```
-    pub fn shapes(self) -> Shapes {
-        let at = self as usize;
-        Shapes(&TABLE.0[usize::from(TABLE.1[at])..usize::from(TABLE.1[at + 1])])
-    }
-}
-
-/// How many shapes the icons have between them.
-const TOTAL: usize = {
-    let (mut total, mut at) = (0, 0);
-    while at < IconName::ALL.len() {
-        let mut shapes = Drawing::EMPTY;
-        draw(IconName::ALL[at], &mut shapes);
-        total += shapes.len;
-        at += 1;
-    }
-    // The table counts in `u16`.
-    assert!(total <= u16::MAX as usize);
-    total
-};
-
-/// The shapes of every icon one after another, in the order of [`IconName::ALL`], and where
-/// those of each begin. Worked out as the crate is built, which takes less room in a program
-/// than code that draws each icon.
-static TABLE: ([Shape; TOTAL], [u16; IconName::ALL.len() + 1]) = {
-    let mut all = [Drawing::EMPTY.items[0]; TOTAL];
-    let mut starts = [0; IconName::ALL.len() + 1];
-    let (mut total, mut at) = (0, 0);
-    while at < IconName::ALL.len() {
-        // The place of an icon in the table is its number.
-        assert!(IconName::ALL[at] as usize == at);
-        let mut shapes = Drawing::EMPTY;
-        draw(IconName::ALL[at], &mut shapes);
-        let mut shape = 0;
-        while shape < shapes.len {
-            all[total + shape] = shapes.items[shape];
-            shape += 1;
-        }
-        total += shapes.len;
-        at += 1;
-        starts[at] = total as u16;
-    }
-    (all, starts)
-};
 
 /// The strokes of an icon, returned by [`IconName::shapes`]. It dereferences to a slice.
 #[derive(Debug, Clone, Copy)]

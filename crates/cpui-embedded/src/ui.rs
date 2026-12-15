@@ -24,7 +24,7 @@ use cpui_icons::{IconName, Shape};
 
 use crate::IRect;
 use crate::font::{BitmapFont, FONT_5X7};
-use crate::icon::{draw_icon, draw_icon_rotated};
+use crate::icon::{draw_icon, draw_icon_rotated, draw_shapes_rotated};
 use crate::motion::{AnimContext, AnimKey, Motion};
 use crate::pixel::Color;
 use crate::surface::{Canvas, ClippedCanvas};
@@ -622,9 +622,10 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     }
 
     /// Vector icon from [`cpui_icons::IconName`] rendered at `size × size` physical pixels (matches `cpui::Ui::icon`).
+    #[inline]
     pub fn icon(&mut self, name: IconName, size: i32, color: Color) -> Response {
         let rect = self.alloc_rect(size, size);
-        draw_icon(self.canvas, name, rect.x0, rect.y0, size, color);
+        draw_shapes_rotated(self.canvas, &name.shapes(), rect.x0, rect.y0, size, 0.0, color);
         Response {
             rect,
             ..Response::default()
@@ -632,6 +633,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     }
 
     /// Rotated vector icon (`angle_deg` clockwise) — great for spinning `Loader`/`Refresh` or disclosure chevrons.
+    #[inline]
     pub fn icon_rotated(
         &mut self,
         name: IconName,
@@ -640,7 +642,15 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         color: Color,
     ) -> Response {
         let rect = self.alloc_rect(size, size);
-        draw_icon_rotated(self.canvas, name, rect.x0, rect.y0, size, angle_deg, color);
+        draw_shapes_rotated(
+            self.canvas,
+            &name.shapes(),
+            rect.x0,
+            rect.y0,
+            size,
+            angle_deg,
+            color,
+        );
         Response {
             rect,
             ..Response::default()
@@ -989,9 +999,20 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     }
 
     /// Button with leading [`IconName`] vector icon and optional text label (matches `cpui::Button::icon`).
+    #[inline]
     pub fn icon_button(
         &mut self,
         icon: IconName,
+        text: &str,
+        variant: ButtonVariant,
+        style: Style,
+    ) -> Response {
+        self.icon_shapes_button(&icon.shapes(), text, variant, style)
+    }
+
+    fn icon_shapes_button(
+        &mut self,
+        icon_shapes: &[Shape],
         text: &str,
         variant: ButtonVariant,
         style: Style,
@@ -1081,7 +1102,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.paint_box(rect, bg, border, style.rounded);
         let start_x = rect.x0 + (rect.width() - content_w).max(0) / 2;
         let icon_y = rect.y0 + (rect.height() - icon_sz) / 2;
-        draw_icon(self.canvas, icon, start_x, icon_y, icon_sz, fg);
+        draw_shapes_rotated(self.canvas, icon_shapes, start_x, icon_y, icon_sz, 0.0, fg);
         if !text.is_empty() {
             let text_y = rect.y0 + (rect.height() - th) / 2;
             FONT_5X7.draw_str(
@@ -1398,42 +1419,44 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         };
 
         let pill = IRect::new(pill_x, outer.y0 + 1, pill_w, outer.height() - 2);
-        self.canvas.fill_rect(pill, self.theme.accent);
+        if !outer.intersect(self.canvas.clip_rect()).is_empty() {
+            self.canvas.fill_rect(pill, self.theme.accent);
 
-        for (idx, &label) in options.iter().enumerate() {
-            let x0 = outer.x0 + 1 + (idx as i32) * seg_w;
-            let x1 = if idx + 1 == options.len() {
-                outer.x1 - 1
-            } else {
-                x0 + seg_w
-            };
-            let cell = IRect {
-                x0,
-                y0: outer.y0 + 1,
-                x1,
-                y1: outer.y1 - 1,
-            };
-            let is_focus_or_hover = focused_idx == Some(idx) || hovered_idx == Some(idx);
-            if is_focus_or_hover && sel != idx {
-                self.canvas.stroke_rect(cell, 1, self.theme.accent);
-            }
-            let (tw, th) = FONT_5X7.measure_str(label);
-            let mut cx = cell.x0 + (cell.width() - tw) / 2;
-            let ty = cell.y0 + (cell.height() - th) / 2;
-            let adv = FONT_5X7.advance_x();
-            for ch in label.chars() {
-                let mid_x = cx + FONT_5X7.glyph_width() / 2;
-                let over_pill = mid_x >= pill.x0 && mid_x < pill.x1;
-                let fg = if over_pill {
-                    self.theme.accent_text
-                } else if is_focus_or_hover {
-                    self.theme.text
+            for (idx, &label) in options.iter().enumerate() {
+                let x0 = outer.x0 + 1 + (idx as i32) * seg_w;
+                let x1 = if idx + 1 == options.len() {
+                    outer.x1 - 1
                 } else {
-                    self.theme.muted_text
+                    x0 + seg_w
                 };
-                let mut buf = [0u8; 4];
-                FONT_5X7.draw_str(self.canvas, cx, ty, ch.encode_utf8(&mut buf), fg, None);
-                cx += adv;
+                let cell = IRect {
+                    x0,
+                    y0: outer.y0 + 1,
+                    x1,
+                    y1: outer.y1 - 1,
+                };
+                let is_focus_or_hover = focused_idx == Some(idx) || hovered_idx == Some(idx);
+                if is_focus_or_hover && sel != idx {
+                    self.canvas.stroke_rect(cell, 1, self.theme.accent);
+                }
+                let (tw, th) = FONT_5X7.measure_str(label);
+                let mut cx = cell.x0 + (cell.width() - tw) / 2;
+                let ty = cell.y0 + (cell.height() - th) / 2;
+                let adv = FONT_5X7.advance_x();
+                for ch in label.chars() {
+                    let mid_x = cx + FONT_5X7.glyph_width() / 2;
+                    let over_pill = mid_x >= pill.x0 && mid_x < pill.x1;
+                    let fg = if over_pill {
+                        self.theme.accent_text
+                    } else if is_focus_or_hover {
+                        self.theme.text
+                    } else {
+                        self.theme.muted_text
+                    };
+                    let mut buf = [0u8; 4];
+                    FONT_5X7.draw_str(self.canvas, cx, ty, ch.encode_utf8(&mut buf), fg, None);
+                    cx += adv;
+                }
             }
         }
 
@@ -1466,6 +1489,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         let mut any_focused = false;
         let mut any_hovered = false;
 
+        let vis_tabs = !outer.intersect(self.canvas.clip_rect()).is_empty();
         for (idx, &title) in titles.iter().enumerate() {
             let x0 = outer.x0 + (idx as i32) * tab_w;
             let x1 = if idx + 1 == titles.len() {
@@ -1490,19 +1514,21 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 }
             }
 
-            let is_sel = *selected == idx;
-            let (bg, fg) = if focused || hovered {
-                (self.theme.accent, self.theme.accent_text)
-            } else if is_sel {
-                (self.theme.surface, self.theme.text)
-            } else {
-                (self.theme.bg, self.theme.muted_text)
-            };
-            self.canvas.fill_rect(cell, bg);
-            let (tw, th) = FONT_5X7.measure_str(title);
-            let tx = cell.x0 + (cell.width() - tw) / 2;
-            let ty = cell.y0 + (cell.height() - th) / 2;
-            FONT_5X7.draw_str(self.canvas, tx, ty, title, fg, None);
+            if vis_tabs {
+                let is_sel = *selected == idx;
+                let (bg, fg) = if focused || hovered {
+                    (self.theme.accent, self.theme.accent_text)
+                } else if is_sel {
+                    (self.theme.surface, self.theme.text)
+                } else {
+                    (self.theme.bg, self.theme.muted_text)
+                };
+                self.canvas.fill_rect(cell, bg);
+                let (tw, th) = FONT_5X7.measure_str(title);
+                let tx = cell.x0 + (cell.width() - tw) / 2;
+                let ty = cell.y0 + (cell.height() - th) / 2;
+                FONT_5X7.draw_str(self.canvas, tx, ty, title, fg, None);
+            }
         }
 
         // Gliding 2px bottom indicator bar (matches upstream `tabs::slide`!)
@@ -2006,12 +2032,12 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 turn * 90.0,
                 fg,
             );
-            let folder_icon = if *expanded {
-                IconName::FolderOpen
+            let folder_shapes = if *expanded {
+                IconName::FolderOpen.shapes()
             } else {
-                IconName::Folder
+                IconName::Folder.shapes()
             };
-            draw_icon(self.canvas, folder_icon, indent + 9, rect.y0 + 1, 9, fg);
+            draw_shapes_rotated(self.canvas, &folder_shapes, indent + 9, rect.y0 + 1, 9, 0.0, fg);
         } else {
             draw_icon(self.canvas, IconName::FileCode, indent + 6, rect.y0 + 1, 9, fg);
         }
@@ -2216,12 +2242,26 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.canvas.stroke_rect(rect, 1, self.theme.border);
 
         let col_w = (width - 2) / (COLS.max(1) as i32);
+        let max_cell_chars = (((col_w - 5).max(0) + 1) / FONT_5X7.advance_x()).max(0) as usize;
+        fn clip_cell(s: &str, max_chars: usize) -> &str {
+            match s.char_indices().nth(max_chars) {
+                Some((b, _)) => &s[..b],
+                None => s,
+            }
+        }
         let hdr_rect = IRect::new(rect.x0 + 1, rect.y0 + 1, width - 2, row_height - 1);
         self.canvas.fill_rect(hdr_rect, self.theme.bg);
         for (c, &h_txt) in headers.iter().enumerate() {
             let cx = rect.x0 + 3 + (c as i32) * col_w;
             let cy = hdr_rect.y0 + (hdr_rect.height() - FONT_5X7.glyph_height()).max(0) / 2;
-            FONT_5X7.draw_str(self.canvas, cx, cy, h_txt, self.theme.muted_text, None);
+            FONT_5X7.draw_str(
+                self.canvas,
+                cx,
+                cy,
+                clip_cell(h_txt, max_cell_chars),
+                self.theme.muted_text,
+                None,
+            );
         }
         self.canvas
             .draw_hline(rect.x0 + 1, rect.y0 + row_height, width - 2, self.theme.border);
@@ -2234,7 +2274,14 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 for (c, &cell) in row.iter().enumerate() {
                     let cx = rect.x0 + 3 + (c as i32) * col_w;
                     let cy = r_rect.y0 + (r_rect.height() - FONT_5X7.glyph_height()).max(0) / 2;
-                    FONT_5X7.draw_str(self.canvas, cx, cy, cell, self.theme.text, None);
+                    FONT_5X7.draw_str(
+                        self.canvas,
+                        cx,
+                        cy,
+                        clip_cell(cell, max_cell_chars),
+                        self.theme.text,
+                        None,
+                    );
                 }
             }
         }
@@ -2415,13 +2462,13 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.canvas
             .fill_rect(IRect::new(rect.x0, rect.y0, 3, rect.height()), border);
 
-        let icon = match tone {
-            Tone::Success => IconName::Check,
-            Tone::Warning => IconName::Warning,
-            Tone::Danger => IconName::Error,
-            Tone::Info | Tone::Neutral => IconName::Bell,
+        let icon_shapes = match tone {
+            Tone::Success => IconName::Check.shapes(),
+            Tone::Warning => IconName::Warning.shapes(),
+            Tone::Danger => IconName::Error.shapes(),
+            Tone::Info | Tone::Neutral => IconName::Bell.shapes(),
         };
-        draw_icon(self.canvas, icon, rect.x0 + 5, rect.y0 + 3, 8, fg);
+        draw_shapes_rotated(self.canvas, &icon_shapes, rect.x0 + 5, rect.y0 + 3, 8, 0.0, fg);
 
         let max_w = (rect.width() - 18).max(0);
         let max_chars = ((max_w + 1) / FONT_5X7.advance_x()).max(0) as usize;
@@ -2582,21 +2629,21 @@ fn draw_gauge_arc<C: Canvas + ?Sized>(
     end_deg: f32,
     color: Color,
 ) {
-    let steps = (((end_deg - start_deg).abs() * 0.25) as i32).clamp(8, 48);
-    let step_deg = (end_deg - start_deg) / (steps as f32);
-    let mut prev = {
-        let r = start_deg * (PI / 180.0);
-        (
-            center.0 + radius * libm::cosf(r),
-            center.1 + radius * libm::sinf(r),
-        )
-    };
-    for i in 1..=steps {
-        let r = (start_deg + (i as f32) * step_deg) * (PI / 180.0);
-        let cur = (
-            center.0 + radius * libm::cosf(r),
-            center.1 + radius * libm::sinf(r),
-        );
+    let steps = (((end_deg - start_deg).abs() * 0.16) as i32).clamp(8, 32);
+    let step_rad = ((end_deg - start_deg) / (steps as f32)) * (PI / 180.0);
+    let start_rad = start_deg * (PI / 180.0);
+    let mut vx = radius * libm::cosf(start_rad);
+    let mut vy = radius * libm::sinf(start_rad);
+    let cos_s = libm::cosf(step_rad);
+    let sin_s = libm::sinf(step_rad);
+
+    let mut prev = (center.0 + vx, center.1 + vy);
+    for _ in 0..steps {
+        let nx = vx * cos_s - vy * sin_s;
+        let ny = vx * sin_s + vy * cos_s;
+        vx = nx;
+        vy = ny;
+        let cur = (center.0 + vx, center.1 + vy);
         draw_gauge_line(canvas, bounds, prev, cur, color);
         prev = cur;
     }
