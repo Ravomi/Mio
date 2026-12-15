@@ -20,9 +20,9 @@ use core::ptr::{read_volatile, write_volatile};
 use cpui_embedded::hal::{BitBangI2c, GpioKeypad, OledConfig, Ssd1306I2c};
 use cpui_embedded::pal::{AtomicClock, EmbeddedPal, InputTracker, Pal, PalEvent, elapsed_ms};
 use cpui_embedded::{
-    AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DialogAction, FixedText,
-    FrameStats, IRect, IconName, Input, MonoPageBuffer, MonoPageSink, StatusState, Style, Theme,
-    Tone, Ui, render_mono_pages,
+    AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DialogAction, FONT_5X7,
+    FONT_CJK_12_1BPP, FixedText, FrameStats, IRect, IconName, Input, MonoPageBuffer, MonoPageSink,
+    StatusState, Style, Theme, Tone, Ui, render_mono_pages,
 };
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{ErrorType, InputPin, OutputPin};
@@ -33,7 +33,7 @@ const FLASH_ACR: *mut u32 = 0x4002_2000 as *mut u32;
 const ICACHE_CR: *mut u32 = 0x4003_0400 as *mut u32;
 
 const RCC_BASE: usize = 0x4402_0C00;
-const RCC_CR1: *mut u32 = (RCC_BASE + 0x000) as *mut u32;
+const RCC_CR1: *mut u32 = RCC_BASE as *mut u32;
 const RCC_CFGR1: *mut u32 = (RCC_BASE + 0x01C) as *mut u32;
 const RCC_AHB2ENR: *mut u32 = (RCC_BASE + 0x08C) as *mut u32;
 const RCC_APB1LENR: *mut u32 = (RCC_BASE + 0x09C) as *mut u32;
@@ -43,7 +43,7 @@ const GPIOB_BASE: usize = 0x4202_0400;
 const GPIOE_BASE: usize = 0x4202_1000;
 
 const USART2_BASE: usize = 0x4000_4400;
-const USART2_CR1: *mut u32 = (USART2_BASE + 0x00) as *mut u32;
+const USART2_CR1: *mut u32 = USART2_BASE as *mut u32;
 const USART2_BRR: *mut u32 = (USART2_BASE + 0x0C) as *mut u32;
 const USART2_ISR: *const u32 = (USART2_BASE + 0x1C) as *const u32;
 const USART2_ICR: *mut u32 = (USART2_BASE + 0x20) as *mut u32;
@@ -132,6 +132,8 @@ static VECTOR_TABLE: [Vector; 16] = [
     },
 ];
 
+/// # Safety
+/// Only the Cortex-M33 core may invoke this through the vector table; never call it from Rust.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Reset_Handler() -> ! {
     unsafe {
@@ -158,11 +160,15 @@ pub unsafe extern "C" fn Reset_Handler() -> ! {
     firmware_main()
 }
 
+/// # Safety
+/// Only the Cortex-M33 core may invoke this through the vector table; never call it from Rust.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SysTick_Handler() {
     CLOCK.tick(1);
 }
 
+/// # Safety
+/// Only the Cortex-M33 core may invoke this through the vector table; never call it from Rust.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn HardFault_Handler() {
     uart_write_str("\r\n[FAULT] HardFault!\r\n");
@@ -171,6 +177,8 @@ pub unsafe extern "C" fn HardFault_Handler() {
     }
 }
 
+/// # Safety
+/// Only the Cortex-M33 core may invoke this through the vector table; never call it from Rust.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Default_Handler() {
     loop {
@@ -561,13 +569,22 @@ fn probe_oled_layout(delay: &mut SysTickDelay) -> Option<(PinLayout, u8)> {
     None
 }
 
-const OLED_LIST_ITEMS: [&str; 6] = [
+const OLED_LIST_ITEMS_EN: [&str; 6] = [
     "1.STM32C532 144MHz",
     "2.SH1106 0x3D 94FPS",
     "3.CPUI v0.3 Animator",
     "4.298 Vector Icons",
     "5.128B Stack / 0Heap",
     "6.Smooth Glide List",
+];
+
+const OLED_LIST_ITEMS_ZH: [&str; 6] = [
+    "1.波特律动 144MHz",
+    "2.零堆内存 丝滑动画",
+    "3.多字号抗锯齿中文",
+    "4.双缓冲乒乓加速",
+    "5.可视化拖拽设计器",
+    "6.矢量图标库已就绪",
 ];
 
 #[derive(Clone, Copy)]
@@ -581,6 +598,7 @@ struct AppState {
     slider_val: i32,
     gauge_pct: u8,
     radio_mode: u8,
+    zh_mode: bool,
     anim_on: bool,
     auto_run: bool,
     turbo_fps: bool,
@@ -637,20 +655,26 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
     let mut ui = Ui::new(canvas, screen, theme, input)
         .with_focus(focus_idx)
         .with_adjust(adjust_delta);
+    if state.zh_mode {
+        ui = ui.with_font(&FONT_CJK_12_1BPP);
+    }
     if let Some(a) = anim {
         ui = ui.with_animator(a);
     }
 
+    let zh = state.zh_mode;
+
     // Zero outer border padding on 128x64 OLED so every single row fits inside y = 0..64 unclipped!
     ui.col(Style::new().gap(1).bg(theme.bg), |ui| {
-        // y = 0..11: Top CPUI 4-Tab Bar with gliding 2px underline ([DASH | CTRL | TREE | DIAL])
+        // y = 0..13 (zh) or 0..11 (en): Top CPUI 4-Tab Bar with gliding 2px underline!
+        let tab_titles: [&str; 4] = if zh {
+            ["主页", "控制", "树形", "表盘"]
+        } else {
+            ["DASH", "CTRL", "TREE", "DIAL"]
+        };
+        let tab_h = if zh { 13 } else { 11 };
         if ui
-            .tabs(
-                &["DASH", "CTRL", "TREE", "DIAL"],
-                &mut out.next.tab,
-                128,
-                11,
-            )
+            .tabs(&tab_titles, &mut out.next.tab, 128, tab_h)
             .changed()
         {
             out.mutated = true;
@@ -658,36 +682,48 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
 
         match state.tab {
             0 => {
-                // y = 12..22: Vector Icons + Live Telemetry Header (10px)
-                out.hdr_rect = ui.row(Style::row().gap(3).h(10), |ui| {
-                    ui.icon(IconName::Cpu, 9, theme.text);
-                    let mut hdr = FixedText::<22>::new();
-                    if !state.custom_title.is_empty() {
-                        hdr.push_str(state.custom_title.as_str());
+                // Row 1: Vector Icons + Live Telemetry Header (`y = 14..26` in zh = 12px)
+                let hdr_h = if zh { 12 } else { 10 };
+                out.hdr_rect = ui.row(Style::row().gap(2).h(hdr_h), |ui| {
+                    ui.icon(IconName::Cpu, 10, theme.text);
+                    if zh && state.custom_title.is_empty() {
+                        ui.label("波特律动");
+                        ui.with_scoped_font(&FONT_5X7, |ui| {
+                            let mut fps_t = FixedText::<16>::new();
+                            fps_t.push_u32(state.live_fps);
+                            fps_t.push_str("FPS");
+                            ui.label(fps_t.as_str());
+                        });
                     } else {
-                        hdr.push_str("FPS:");
-                        hdr.push_u32(state.live_fps);
-                        hdr.push_str(" ");
-                        hdr.push_u32(state.last_flush_bytes);
-                        hdr.push_str("B 0x");
-                        hdr.push_hex_u32(state.i2c_addr as u32, 2);
+                        ui.with_scoped_font(&FONT_5X7, |ui| {
+                            let mut hdr = FixedText::<22>::new();
+                            if !state.custom_title.is_empty() {
+                                hdr.push_str(state.custom_title.as_str());
+                            } else {
+                                hdr.push_str("FPS:");
+                                hdr.push_u32(state.live_fps);
+                                hdr.push_str(" ");
+                                hdr.push_u32(state.last_flush_bytes);
+                                hdr.push_str("B 0x");
+                                hdr.push_hex_u32(state.i2c_addr as u32, 2);
+                            }
+                            ui.label(hdr.as_str());
+                        });
                     }
-                    ui.label(hdr.as_str());
-                    ui.icon(IconName::Wifi, 9, theme.text);
+                    ui.icon(IconName::Wifi, 10, theme.text);
                 });
 
-                // y = 23..30: Smoothly easing framed progress bar (7px, inner width = 126px)
-                out.bar_rect = ui.bar_framed(128, 7, state.progress_px, theme.border).rect;
-
-                // y = 31..42: Gliding Segmented Pill + Icon Benchmark Button + Smooth List Step (11px)
-                ui.row(Style::row().gap(1).h(11), |ui| {
+                // Row 2 (`y = 27..39` in zh = 12px): Gliding Segmented + Bench + [中/EN] or [NXT]!
+                // EN mode needs 13px so the 12px-strike `中文` toggle label is not clipped.
+                let seg_h = if zh { 12 } else { 13 };
+                ui.row(Style::row().gap(1).h(seg_h), |ui| {
+                    let seg_labels: [&str; 3] = if zh {
+                        ["自动", "极速", "通知"]
+                    } else {
+                        ["AUTO", "MAX", "TST"]
+                    };
                     if ui
-                        .segmented(
-                            &["AUTO", "MAX", "TST"],
-                            &mut out.next.seg_mode,
-                            88,
-                            11,
-                        )
+                        .segmented(&seg_labels, &mut out.next.seg_mode, 84, seg_h)
                         .changed()
                     {
                         out.next.auto_run = out.next.seg_mode == 0 || out.next.seg_mode == 1;
@@ -700,54 +736,87 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                             IconName::Rocket,
                             "",
                             ButtonVariant::Primary,
-                            Style::new().w(15).h(11),
+                            Style::new().w(15).h(seg_h),
                         )
                         .clicked()
                     {
                         out.ran_bench = true;
                     }
-                    if ui.button("NXT", Style::new().w(23).h(11)).clicked() {
-                        let next_sel = (state.selected_row + 1) % OLED_LIST_ITEMS.len();
-                        out.next.selected_row = next_sel;
-                        out.next.scroll_row = next_sel.saturating_sub(1).min(OLED_LIST_ITEMS.len() - 2);
+                    let lang_lbl = if zh { "EN" } else { "中文" };
+                    if !zh {
+                        ui.set_font(&FONT_CJK_12_1BPP);
+                    } else {
+                        ui.set_font(&FONT_5X7);
+                    }
+                    if ui.button(lang_lbl, Style::new().w(27).h(seg_h)).clicked() {
+                        out.next.zh_mode = !state.zh_mode;
                         out.mutated = true;
+                    }
+                    if zh {
+                        ui.set_font(&FONT_CJK_12_1BPP);
+                    } else {
+                        ui.set_font(&FONT_5X7);
                     }
                 });
 
-                // y = 43..61: Smooth pixel-gliding virtualized List + Scrollbar (2 * 9 = 18px -> y1 = 61!)
-                let (_, hit) = ui.list(
-                    &OLED_LIST_ITEMS,
-                    state.scroll_row,
-                    state.selected_row,
-                    2,
-                    9,
-                    Some(128),
-                );
-                if let Some(idx) = hit {
-                    out.next.selected_row = idx;
-                    out.mutated = true;
+                // Row 3 (`y = 40..47` in zh = 7px, 100% INSIDE OLED PAGE 5 `40..47` -> 1-Byte 6,500+ FPS delta!):
+                out.bar_rect = ui.bar_framed(128, 7, state.progress_px, theme.border).rect;
+
+                // Row 4 (`y = 48..63` in zh = 15px): Smooth pixel-gliding virtualized List!
+                if zh {
+                    let (_, hit) = ui.list(
+                        &OLED_LIST_ITEMS_ZH,
+                        state.selected_row % OLED_LIST_ITEMS_ZH.len(),
+                        state.selected_row % OLED_LIST_ITEMS_ZH.len(),
+                        1,
+                        15,
+                        Some(128),
+                    );
+                    if hit.is_some() {
+                        out.next.selected_row = (state.selected_row + 1) % OLED_LIST_ITEMS_ZH.len();
+                        out.mutated = true;
+                    }
+                } else {
+                    let (_, hit) = ui.list(
+                        &OLED_LIST_ITEMS_EN,
+                        state.scroll_row,
+                        state.selected_row,
+                        2,
+                        8,
+                        Some(128),
+                    );
+                    if let Some(idx) = hit {
+                        out.next.selected_row = idx;
+                        out.mutated = true;
+                    }
                 }
             }
             1 => {
-                // y = 12..23: Animated Switch + Animated Checkbox + Avatar w/ Status Dot (11px)
-                ui.row(Style::row().gap(3).h(11), |ui| {
-                    if ui.switch("ANIM", &mut out.next.anim_on).changed() {
+                ui.row(Style::row().gap(3).h(if zh { 14 } else { 11 }), |ui| {
+                    if ui
+                        .switch(if zh { "动画" } else { "ANIM" }, &mut out.next.anim_on)
+                        .changed()
+                    {
                         out.mutated = true;
                     }
-                    if ui.checkbox("INV", &mut out.next.inverted).changed() {
+                    if ui
+                        .checkbox(if zh { "反色" } else { "INV" }, &mut out.next.inverted)
+                        .changed()
+                    {
                         out.mutated = true;
                     }
-                    ui.avatar(
-                        "QT",
-                        if state.anim_on {
-                            StatusState::Online
-                        } else {
-                            StatusState::Offline
-                        },
-                    );
+                    ui.with_scoped_font(&FONT_5X7, |ui| {
+                        ui.avatar(
+                            "QT",
+                            if state.anim_on {
+                                StatusState::Online
+                            } else {
+                                StatusState::Offline
+                            },
+                        );
+                    });
                 });
 
-                // y = 24..35: Settings Vector Icon + Gliding Slider (11px)
                 ui.row(Style::row().gap(3).h(11), |ui| {
                     ui.icon(IconName::Settings, 10, theme.text);
                     if ui.slider(115, &mut out.next.slider_val, 0..=126).changed() {
@@ -757,11 +826,15 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                     }
                 });
 
-                // y = 36..49: Animated Select Combo (`BUS [< FM+ 1.5M >]`, 13px)
+                let bus_opts: [&str; 3] = if zh {
+                    ["标准", "高速", "极速"]
+                } else {
+                    ["I2C 400K", "FM+ 1.5M", "TURBO MAX"]
+                };
                 if ui
                     .select(
-                        "BUS",
-                        &["I2C 400K", "FM+ 1.5M", "TURBO MAX"],
+                        if zh { "总线" } else { "BUS" },
+                        &bus_opts,
                         &mut out.next.bus_sel,
                         128,
                     )
@@ -771,25 +844,39 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                     out.mutated = true;
                 }
 
-                // y = 50..62: Gliding Pagination Bar (`[<] 1 [2] 3 4 [>]`, 12px -> y1 = 62!)
-                if ui.pagination(&mut out.next.page_idx, 5, 128).changed() {
-                    out.mutated = true;
-                }
+                ui.with_scoped_font(&FONT_5X7, |ui| {
+                    if ui.pagination(&mut out.next.page_idx, 5, 128).changed() {
+                        out.mutated = true;
+                    }
+                });
             }
             2 => {
-                // y = 12..38: Animated Collapsible Drawer (rotating chevron + clipped height reveal!)
+                let drw_title = if zh { "系统设置抽屉" } else { "SYS DRAWER" };
                 if ui
-                    .collapsible("SYS DRAWER", &mut out.next.drawer_open, 14, |ui| {
-                        ui.row(Style::row().gap(4).h(11), |ui| {
-                            if ui.radio("400K", &mut out.next.radio_mode, 0).changed() {
+                    .collapsible(drw_title, &mut out.next.drawer_open, 15, |ui| {
+                        ui.row(Style::row().gap(4).h(13), |ui| {
+                            if ui
+                                .radio(
+                                    if zh { "标准" } else { "400K" },
+                                    &mut out.next.radio_mode,
+                                    0,
+                                )
+                                .changed()
+                            {
                                 out.next.turbo_fps = false;
                                 out.mutated = true;
                             }
-                            if ui.radio("MAX", &mut out.next.radio_mode, 1).changed() {
+                            if ui
+                                .radio(
+                                    if zh { "极速" } else { "MAX" },
+                                    &mut out.next.radio_mode,
+                                    1,
+                                )
+                                .changed()
+                            {
                                 out.next.turbo_fps = true;
                                 out.mutated = true;
                             }
-                            ui.badge("OK", Tone::Success);
                         });
                     })
                     .changed()
@@ -797,27 +884,27 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                     out.mutated = true;
                 }
 
-                // Hierarchical Tree View (pushed down smoothly as collapsible expands!)
-                if ui
-                    .tree_item(0, "crates/cpui", true, &mut out.next.tree_open, false)
-                    .changed()
-                {
-                    out.mutated = true;
-                }
-                if !state.drawer_open && state.tree_open {
-                    let mut leaf = false;
-                    ui.tree_item(1, "motion.rs", false, &mut leaf, true);
-                }
-
-                // Bottom row: Steps + Modal Dialog Trigger (`<= 63px`)
-                ui.row(Style::row().gap(2).h(11), |ui| {
-                    ui.steps(&["PAL", "ANIM"], usize::from(state.anim_on), 82);
+                ui.row(Style::row().gap(2).h(14), |ui| {
+                    ui.col(Style::new().w(78).h(14), |ui| {
+                        if ui
+                            .tree_item(
+                                0,
+                                if zh { "渲染核" } else { "cpui" },
+                                true,
+                                &mut out.next.tree_open,
+                                false,
+                            )
+                            .changed()
+                        {
+                            out.mutated = true;
+                        }
+                    });
                     if ui
                         .icon_button(
                             IconName::FloatingWindow,
-                            "DLG",
+                            if zh { "弹窗" } else { "DLG" },
                             ButtonVariant::Primary,
-                            Style::new().w(44).h(11),
+                            Style::new().w(48).h(14),
                         )
                         .clicked()
                     {
@@ -827,46 +914,55 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                 });
             }
             _ => {
-                // Tab 3 (`DIAL`): 240° Spring Gauge + Rotating Loader Icon + Skeleton + Waveform!
-                ui.row(Style::row().gap(4).h(38), |ui| {
+                ui.row(Style::row().gap(4).h(36), |ui| {
                     let mut pct_txt = FixedText::<8>::new();
                     pct_txt.push_u32(state.gauge_pct as u32);
                     pct_txt.push_str("%");
-                    ui.gauge(38, state.gauge_pct, pct_txt.as_str());
+                    ui.with_scoped_font(&FONT_5X7, |ui| {
+                        ui.gauge(36, state.gauge_pct, pct_txt.as_str());
+                    });
 
-                    ui.col(Style::new().w(86).h(38).gap(2), |ui| {
-                        ui.row(Style::row().gap(3).h(11), |ui| {
+                    ui.col(Style::new().w(88).h(36).gap(2), |ui| {
+                        ui.row(Style::row().gap(2).h(13), |ui| {
                             let angle = ((state.wave_phase * 24) % 360) as f32;
                             ui.icon_rotated(IconName::Loader, 10, angle, theme.text);
+                            ui.with_scoped_font(&FONT_5X7, |ui| {
+                                if ui
+                                    .button_variant(
+                                        "+25%",
+                                        ButtonVariant::Primary,
+                                        Style::new().w(34).h(12),
+                                    )
+                                    .clicked()
+                                {
+                                    out.next.gauge_pct = match state.gauge_pct {
+                                        0..=24 => 35,
+                                        25..=49 => 65,
+                                        50..=79 => 95,
+                                        _ => 15,
+                                    };
+                                    out.mutated = true;
+                                }
+                            });
                             if ui
-                                .button_variant(
-                                    "+25%",
-                                    ButtonVariant::Primary,
-                                    Style::new().w(34).h(11),
+                                .button(
+                                    if zh { "通知" } else { "TST" },
+                                    Style::new().w(36).h(13),
                                 )
                                 .clicked()
                             {
-                                out.next.gauge_pct = match state.gauge_pct {
-                                    0..=24 => 35,
-                                    25..=49 => 65,
-                                    50..=79 => 95,
-                                    _ => 15,
-                                };
-                                out.mutated = true;
-                            }
-                            if ui.button("TST", Style::new().w(26).h(11)).clicked() {
                                 out.next.toast_open = !state.toast_open;
                                 out.mutated = true;
                             }
                         });
-                        ui.skeleton(86, 9, state.wave_phase);
+                        ui.skeleton(88, 8, state.wave_phase);
                         let phase = state.wave_phase as i32;
-                        ui.canvas_area(86, 13, |c, r, th| {
+                        ui.canvas_area(88, 11, |c, r, th| {
                             c.stroke_rect(r, 1, th.border);
                             let mid_y = r.y0 + r.height() / 2;
                             for dx in 1..(r.width() - 1) {
-                                let t = (dx * 2 + phase * 3).rem_euclid(20);
-                                let tri = if t < 10 { t - 5 } else { 15 - t };
+                                let t = (dx * 2 + phase * 3).rem_euclid(18);
+                                let tri = if t < 9 { t - 4 } else { 13 - t };
                                 let py = (mid_y + tri).clamp(r.y0 + 1, r.y1 - 2);
                                 c.set_pixel(r.x0 + dx, py, th.accent);
                             }
@@ -874,26 +970,36 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                     });
                 });
 
-                // y = 51..62: Badge + Silicon Benchmark Readout (11px -> y1 = 62!)
-                ui.row(Style::row().gap(3).h(11), |ui| {
-                    ui.badge("0HEAP", Tone::Success);
-                    let mut f_txt = FixedText::<18>::new();
-                    f_txt.push_u32(state.full_max_fps);
-                    f_txt.push_str("/");
-                    f_txt.push_u32(state.bar_max_fps);
-                    f_txt.push_str("FPS");
-                    ui.label(f_txt.as_str());
+                ui.row(Style::row().gap(3).h(13), |ui| {
+                    ui.badge(if zh { "零堆" } else { "0HEAP" }, Tone::Success);
+                    ui.with_scoped_font(&FONT_5X7, |ui| {
+                        let mut f_txt = FixedText::<18>::new();
+                        f_txt.push_u32(state.full_max_fps);
+                        f_txt.push_str("/");
+                        f_txt.push_u32(state.bar_max_fps);
+                        f_txt.push_str("FPS");
+                        ui.label(f_txt.as_str());
+                    });
                 });
             }
         }
     });
 
-    // Floating spring-animated Toast & Modal Dialog overlays!
-    ui.toast(state.toast_open, Tone::Success, "CPUI 0.3 ANIM OK", screen);
+    // Floating spring-animated Chinese/English Toast & Modal Dialog overlays!
+    ui.toast(
+        state.toast_open,
+        Tone::Success,
+        if zh {
+            "中文动画同步成功！"
+        } else {
+            "CPUI 0.3 ANIM OK"
+        },
+        screen,
+    );
     let dlg_act = ui.dialog(
         &mut out.next.dialog_open,
-        "CPUI 0.3 MODAL",
-        "144MHz Zero-Heap",
+        if zh { "确认保存配置？" } else { "CPUI 0.3 MODAL" },
+        if zh { "零堆内存渲染引擎" } else { "144MHz Zero-Heap" },
         screen,
     );
     if dlg_act != DialogAction::None {
@@ -1046,6 +1152,7 @@ fn dump_ascii_preview(
     state: &AppState,
     anim: &mut Animator<40, 12>,
     focus_idx: usize,
+    raw_hex: bool,
 ) {
     struct AsciiDumpSink {
         page_buf_copy: [u8; 128],
@@ -1059,7 +1166,12 @@ fn dump_ascii_preview(
         }
     }
 
-    uart_write_str("\r\n+--- OLED 128x64 LIVE MIRROR (64x32 2x2 blocks) ---+\r\n");
+    if raw_hex {
+        // Lossless dump: one `RAW <page> <256 hex chars>` line per SH1106 page (LSB = top row).
+        uart_write_str("\r\n+--- OLED 128x64 RAW PAGES ---+\r\n");
+    } else {
+        uart_write_str("\r\n+--- OLED 128x64 LIVE MIRROR (64x32 2x2 blocks) ---+\r\n");
+    }
     let mut page_buf = [0u8; 128];
     let mut sink = AsciiDumpSink {
         page_buf_copy: [0u8; 128],
@@ -1092,6 +1204,18 @@ fn dump_ascii_preview(
                 );
             },
         );
+        if raw_hex {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            uart_write_str("RAW ");
+            uart_write_byte(b'0' + page);
+            uart_write_byte(b' ');
+            for &b in &sink.page_buf_copy {
+                uart_write_byte(HEX[(b >> 4) as usize]);
+                uart_write_byte(HEX[(b & 0xF) as usize]);
+            }
+            uart_write_str("\r\n");
+            continue;
+        }
         for pair in 0..4usize {
             uart_write_byte(b'|');
             let y_top = pair * 2;
@@ -1268,6 +1392,7 @@ fn firmware_main() -> ! {
         slider_val: 72,
         gauge_pct: 76,
         radio_mode: 1,
+        zh_mode: true,
         anim_on: true,
         auto_run: true,
         turbo_fps: true,
@@ -1418,10 +1543,14 @@ fn firmware_main() -> ! {
                         hot_synced = true;
                     }
                     b'n' => {
-                        let next_sel = (state.selected_row + 1) % OLED_LIST_ITEMS.len();
+                        let next_sel = (state.selected_row + 1) % OLED_LIST_ITEMS_EN.len();
                         state.selected_row = next_sel;
                         state.scroll_row =
-                            next_sel.saturating_sub(1).min(OLED_LIST_ITEMS.len() - 2);
+                            next_sel.saturating_sub(1).min(OLED_LIST_ITEMS_EN.len() - 2);
+                        hot_synced = true;
+                    }
+                    b'z' => {
+                        state.zh_mode = !state.zh_mode;
                         hot_synced = true;
                     }
                     b't' => {
@@ -1446,9 +1575,20 @@ fn firmware_main() -> ! {
                         hot_synced = true;
                     }
                     b'b' => trigger_bench = true,
-                    b'p' => {
-                        dump_ascii_preview(screen, &state, &mut animator, tracker.focus_index())
-                    }
+                    b'p' => dump_ascii_preview(
+                        screen,
+                        &state,
+                        &mut animator,
+                        tracker.focus_index(),
+                        false,
+                    ),
+                    b'P' => dump_ascii_preview(
+                        screen,
+                        &state,
+                        &mut animator,
+                        tracker.focus_index(),
+                        true,
+                    ),
                     _ => {}
                 }
             }
