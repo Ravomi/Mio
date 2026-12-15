@@ -622,6 +622,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpui-fontconv"
+version = "0.3.0"
+dependencies = [
+ "ab_glyph",
+]
+
+[[package]]
 name = "cpui-icons"
 version = "0.3.0"
 

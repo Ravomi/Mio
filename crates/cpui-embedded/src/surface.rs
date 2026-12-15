@@ -18,6 +18,53 @@ pub trait Canvas {
     /// Plots a single pixel at physical coordinates `(x, y)` if inside `clip_rect()`.
     fn set_pixel(&mut self, x: i32, y: i32, color: Color);
 
+    /// Alpha-blends `fg` (`alpha` in `0..=255`) over the existing pixel at `(x, y)`.
+    ///
+    /// On color strip buffers (`Rgb565`, `Xrgb8888`), reads the underlying pixel and performs
+    /// integer alpha compositing; on 1-bit monochrome pages, thresholds at `alpha >= 112`.
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, fg: Color, alpha: u8) {
+        if alpha >= 112 {
+            self.set_pixel(x, y, fg);
+        }
+    }
+
+    /// Blends a row-major `1 / 2 / 4 / 8 bpp` packed alpha mask (`width × height`) of `fg` at `pos`.
+    ///
+    /// Row-packed MSB-first per byte (each row padded OR tightly bit-packed across the glyph:
+    /// here **tightly bit-packed MSB-first across `width * height` pixels** for minimum MCU Flash,
+    /// matching `lv_font_conv` tight bitmap packing!).
+    /// Hardware 2D blitters (`AcceleratedStripBuffer` / `DMA2D CM_A4`/`CM_A8`) override this directly!
+    #[allow(clippy::too_many_arguments)]
+    fn blend_alpha_mask(
+        &mut self,
+        pos: (i32, i32),
+        width: usize,
+        height: usize,
+        bpp: u8,
+        packed: &[u8],
+        fg: Color,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let target = IRect::new(pos.0, pos.1, width as i32, height as i32).intersect(self.clip_rect());
+        if target.is_empty() {
+            return;
+        }
+        for py in target.y0..target.y1 {
+            let row = (py - pos.1) as usize;
+            for px in target.x0..target.x1 {
+                let col = (px - pos.0) as usize;
+                let p_idx = row * width + col;
+                let alpha = unpack_alpha_sample(packed, p_idx, bpp);
+                if alpha > 0 {
+                    self.blend_pixel(px, py, fg, alpha);
+                }
+            }
+        }
+    }
+
     /// Fills an opaque rectangle clipped to `clip_rect()`.
     fn fill_rect(&mut self, rect: IRect, color: Color) {
         let clipped = rect.intersect(self.clip_rect());
@@ -157,6 +204,36 @@ impl<'a, P: Pixel> StripBuffer<'a, P> {
     pub fn pixels(&self) -> &[P] {
         self.pixels
     }
+
+    /// Mutable row-major pixel slice (used by hardware 2D blitters / DMA2D).
+    #[inline]
+    pub fn pixels_mut(&mut self) -> &mut [P] {
+        self.pixels
+    }
+}
+
+/// Unpacks sample `p_idx` from a tightly MSB-first bit-packed `1 / 2 / 4 / 8 bpp` alpha slice to `0..=255`.
+#[inline]
+pub fn unpack_alpha_sample(packed: &[u8], p_idx: usize, bpp: u8) -> u8 {
+    match bpp {
+        8 => packed.get(p_idx).copied().unwrap_or(0),
+        4 => {
+            let b = packed.get(p_idx >> 1).copied().unwrap_or(0);
+            let nib = if (p_idx & 1) == 0 { b >> 4 } else { b & 0x0F };
+            nib * 17 // 0..15 -> 0..255
+        }
+        2 => {
+            let b = packed.get(p_idx >> 2).copied().unwrap_or(0);
+            let shift = 6 - ((p_idx & 3) << 1);
+            ((b >> shift) & 0x03) * 85 // 0..3 -> 0..255
+        }
+        1 => {
+            let b = packed.get(p_idx >> 3).copied().unwrap_or(0);
+            let bit = (b >> (7 - (p_idx & 7))) & 1;
+            if bit != 0 { 255 } else { 0 }
+        }
+        _ => 0,
+    }
 }
 
 impl<P: Pixel> Canvas for StripBuffer<'_, P> {
@@ -178,6 +255,21 @@ impl<P: Pixel> Canvas for StripBuffer<'_, P> {
         let w = self.rect.width() as usize;
         let idx = (y - self.rect.y0) as usize * w + (x - self.rect.x0) as usize;
         self.pixels[idx] = P::from_color(color);
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, fg: Color, alpha: u8) {
+        if alpha == 0 || !self.rect.contains(x, y) {
+            return;
+        }
+        let w = self.rect.width() as usize;
+        let idx = (y - self.rect.y0) as usize * w + (x - self.rect.x0) as usize;
+        if alpha == 255 {
+            self.pixels[idx] = P::from_color(fg);
+        } else {
+            let bg = self.pixels[idx].to_color();
+            self.pixels[idx] = P::from_color(Color::blend_over(bg, fg, alpha));
+        }
     }
 
     fn fill_rect(&mut self, rect: IRect, color: Color) {
@@ -332,6 +424,13 @@ impl<C: Canvas + ?Sized> Canvas for ClippedCanvas<'_, C> {
     fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
         if self.clip.contains(x, y) {
             self.inner.set_pixel(x, y, color);
+        }
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, fg: Color, alpha: u8) {
+        if self.clip.contains(x, y) {
+            self.inner.blend_pixel(x, y, fg, alpha);
         }
     }
 

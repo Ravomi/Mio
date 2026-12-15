@@ -74,6 +74,25 @@ impl Color {
             a: lerp_u8(self.a, other.a),
         }
     }
+
+    /// Fast integer alpha blend of `fg` (`alpha` in `0..=255`) over `bg` (`0` floating-point ops).
+    #[inline]
+    pub const fn blend_over(bg: Self, fg: Self, alpha: u8) -> Self {
+        if alpha == 0 {
+            return bg;
+        }
+        if alpha == 255 {
+            return fg;
+        }
+        let a = alpha as u32 + 1;
+        let inv = 257 - a;
+        Self {
+            r: ((bg.r as u32 * inv + fg.r as u32 * a) >> 8) as u8,
+            g: ((bg.g as u32 * inv + fg.g as u32 * a) >> 8) as u8,
+            b: ((bg.b as u32 * inv + fg.b as u32 * a) >> 8) as u8,
+            a: 255,
+        }
+    }
 }
 
 /// 1-bit monochrome pixel for u8g2-class OLED/LCD panels.
@@ -121,12 +140,18 @@ impl Xrgb8888 {
 /// Target pixel type supported by generic CPU strip buffers.
 pub trait Pixel: Copy + Eq + Default {
     fn from_color(color: Color) -> Self;
+    fn to_color(self) -> Color;
 }
 
 impl Pixel for Mono1 {
     #[inline]
     fn from_color(color: Color) -> Self {
         color.to_mono1()
+    }
+
+    #[inline]
+    fn to_color(self) -> Color {
+        if self.0 { Color::WHITE } else { Color::BLACK }
     }
 }
 
@@ -135,11 +160,32 @@ impl Pixel for Rgb565 {
     fn from_color(color: Color) -> Self {
         color.to_rgb565()
     }
+
+    #[inline]
+    fn to_color(self) -> Color {
+        let r5 = ((self.0 >> 11) & 0x1F) as u8;
+        let g6 = ((self.0 >> 5) & 0x3F) as u8;
+        let b5 = (self.0 & 0x1F) as u8;
+        Color::rgb(
+            (r5 << 3) | (r5 >> 2),
+            (g6 << 2) | (g6 >> 4),
+            (b5 << 3) | (b5 >> 2),
+        )
+    }
 }
 
 impl Pixel for Xrgb8888 {
     #[inline]
     fn from_color(color: Color) -> Self {
         color.to_xrgb8888()
+    }
+
+    #[inline]
+    fn to_color(self) -> Color {
+        Color::rgb(
+            ((self.0 >> 16) & 0xFF) as u8,
+            ((self.0 >> 8) & 0xFF) as u8,
+            (self.0 & 0xFF) as u8,
+        )
     }
 }

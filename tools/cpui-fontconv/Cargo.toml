@@ -1,0 +1,12 @@
+[package]
+name = "cpui-fontconv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Offline TTF/OTF to #![no_std] 1/2/4/8-bpp CJK & multi-size PackedFont converter (lv_font_conv equivalent)"
+
+[dependencies]
+ab_glyph.workspace = true
+
+[lints]

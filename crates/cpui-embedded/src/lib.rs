@@ -1,5 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
+pub mod accel;
+pub mod cjk_fonts;
 pub mod damage;
 pub mod font;
 mod geometry;
@@ -18,9 +20,17 @@ pub mod surface;
 pub mod text;
 pub mod ui;
 
+pub use accel::{
+    AccelStats, AcceleratedStripBuffer, AsyncDisplaySink, ChromArt2dSim, DmaFrameStats, HwAccel2d,
+    render_strips_accelerated_dma, render_strips_dma_ping_pong,
+};
+pub use cjk_fonts::{FONT_CJK_12_1BPP, FONT_CJK_15_4BPP, FONT_CJK_20_4BPP};
 pub use cpui_icons::{Category as IconCategory, IconName, Placement as IconPlacement, Shape as IconShape};
 pub use damage::{DamageList, MonoPage, PageIter, StripIter};
-pub use font::{BitmapFont, FONT_5X7, Font5x7};
+pub use font::{
+    BitmapFont, FONT_5X7, Font5x7, PackedFont, PackedGlyph, TextFont, WrappedLineIter,
+    draw_text_line, draw_text_wrapped, is_cjk_breakable, measure_text_wrapped,
+};
 pub use geometry::{Corners, Rect};
 pub use icon::{draw_icon, draw_icon_rotated};
 pub use motion::{AnimContext, AnimKey, Animator, Easing, Glide, Motion, Transition};

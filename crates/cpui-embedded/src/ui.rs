@@ -23,8 +23,10 @@ use core::ops::RangeInclusive;
 use cpui_icons::{IconName, Shape};
 
 use crate::IRect;
-use crate::font::{BitmapFont, FONT_5X7};
-use crate::icon::{draw_icon, draw_icon_rotated, draw_shapes_rotated};
+use crate::font::{
+    FONT_5X7, TextFont, draw_text_line, draw_text_wrapped, measure_text_wrapped,
+};
+use crate::icon::draw_shapes_rotated;
 use crate::motion::{AnimContext, AnimKey, Motion};
 use crate::pixel::Color;
 use crate::surface::{Canvas, ClippedCanvas};
@@ -357,6 +359,7 @@ impl Style {
 pub struct Ui<'a, C: Canvas + ?Sized> {
     canvas: &'a mut C,
     anim: Option<&'a mut (dyn AnimContext + 'static)>,
+    font: &'static dyn TextFont,
     bounds: IRect,
     cursor_x: i32,
     cursor_y: i32,
@@ -377,6 +380,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         Self {
             canvas,
             anim: None,
+            font: &FONT_5X7,
             bounds: screen,
             cursor_x: screen.x0,
             cursor_y: screen.y0,
@@ -390,6 +394,33 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             adjust_delta: 0,
             anim_seq: 0,
         }
+    }
+
+    /// Selects the active [`TextFont`] (e.g. [`crate::FONT_CJK_12_1BPP`], [`crate::FONT_CJK_15_4BPP`], [`crate::FONT_CJK_20_4BPP`]).
+    #[inline]
+    pub fn with_font(mut self, font: &'static dyn TextFont) -> Self {
+        self.font = font;
+        self
+    }
+
+    /// Dynamically switches the active [`TextFont`] for subsequent widgets in this container.
+    #[inline]
+    pub fn set_font(&mut self, font: &'static dyn TextFont) {
+        self.font = font;
+    }
+
+    /// Active [`TextFont`] reference.
+    #[inline]
+    pub fn font(&self) -> &'static dyn TextFont {
+        self.font
+    }
+
+    /// Temporarily overrides [`Self::font`] inside `f`, restoring the previous font afterwards.
+    pub fn with_scoped_font(&mut self, font: &'static dyn TextFont, f: impl FnOnce(&mut Self)) {
+        let prev = self.font;
+        self.font = font;
+        f(self);
+        self.font = prev;
     }
 
     /// Attaches a zero-heap [`crate::Animator`] enabling automatic widget & custom animations.
@@ -552,6 +583,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         let mut child = Ui {
             canvas: self.canvas,
             anim: self.anim.as_deref_mut(),
+            font: self.font,
             bounds: inner,
             cursor_x: inner.x0,
             cursor_y: inner.y0,
@@ -569,6 +601,32 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.focus_cursor = child.focus_cursor;
         self.anim_seq = child.anim_seq;
         outer
+    }
+
+    /// Places a sub-UI directly at absolute physical coordinates `rect` (used by Visual UI Designer
+    /// layouts and free-form HUD overlays while sharing focus, input, font, and [`crate::Animator`]).
+    pub fn at(&mut self, rect: IRect, f: impl FnOnce(&mut Ui<'_, C>)) -> IRect {
+        let mut child = Ui {
+            canvas: self.canvas,
+            anim: self.anim.as_deref_mut(),
+            font: self.font,
+            bounds: rect,
+            cursor_x: rect.x0,
+            cursor_y: rect.y0,
+            direction: Axis::Col,
+            gap: 2,
+            has_child: false,
+            theme: self.theme,
+            input: self.input,
+            focus_index: self.focus_index,
+            focus_cursor: self.focus_cursor,
+            adjust_delta: self.adjust_delta,
+            anim_seq: self.anim_seq,
+        };
+        f(&mut child);
+        self.focus_cursor = child.focus_cursor;
+        self.anim_seq = child.anim_seq;
+        rect
     }
 
     /// Generic container using `style.axis` (`Style::column()` or `Style::row()`, matches `cpui`).
@@ -659,18 +717,18 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
     /// Emphasized section heading with subtle accent underline bar (matches `cpui::Ui::heading`).
     pub fn heading(&mut self, text: &str) -> Response {
-        let (tw, th) = FONT_5X7.measure_str(text);
+        let (tw, th) = self.font.measure_line(text);
         let rect = self.alloc_rect(tw, th + 3);
-        FONT_5X7.draw_str(self.canvas, rect.x0, rect.y0, text, self.theme.text, None);
+        draw_text_line(self.font, self.canvas, rect.x0, rect.y0, text, self.theme.text, None);
         self.canvas
-            .draw_hline(rect.x0, rect.y0 + th + 1, tw.min(24), self.theme.accent);
+            .draw_hline(rect.x0, rect.y0 + th + 1, tw.min(32), self.theme.accent);
         Response {
             rect,
             ..Response::default()
         }
     }
 
-    /// Renders a text label using the built-in 5×7 font.
+    /// Renders a text label using the active [`TextFont`].
     pub fn label(&mut self, text: &str) -> Response {
         self.label_with(text, Style::new())
     }
@@ -680,15 +738,51 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.label_with(text, Style::new().fg(self.theme.muted_text))
     }
 
+    /// Renders a single-line text label with an explicit [`TextFont`] (e.g. `12px`/`15px`/`20px` CJK AA font).
+    pub fn text_sized(
+        &mut self,
+        text: &str,
+        font: &'static dyn TextFont,
+        color: Color,
+    ) -> Response {
+        let (tw, th) = font.measure_line(text);
+        let rect = self.alloc_rect(tw, th);
+        draw_text_line(font, self.canvas, rect.x0, rect.y0, text, color, None);
+        Response {
+            rect,
+            ..Response::default()
+        }
+    }
+
+    /// Multi-line auto-wrapped paragraph supporting mixed Chinese CJK + English word wrapping!
+    pub fn paragraph(&mut self, text: &str, max_width: Option<i32>) -> IRect {
+        let avail_w = max_width.unwrap_or_else(|| self.available_rect().width()).max(12);
+        let (_, total_h) = measure_text_wrapped(self.font, text, avail_w);
+        let rect = self.alloc_rect(avail_w, total_h);
+        if !rect.intersect(self.canvas.clip_rect()).is_empty() {
+            draw_text_wrapped(
+                self.font,
+                self.canvas,
+                rect.x0,
+                rect.y0,
+                avail_w,
+                text,
+                self.theme.text,
+            );
+        }
+        rect
+    }
+
     /// Renders a styled text label.
     pub fn label_with(&mut self, text: &str, style: Style) -> Response {
-        let (tw, th) = FONT_5X7.measure_str(text);
+        let (tw, th) = self.font.measure_line(text);
         let w = style.width.unwrap_or(tw + style.pad_x * 2);
         let h = style.height.unwrap_or(th + style.pad_y * 2);
         let rect = self.alloc_rect(w, h);
         self.paint_box(rect, style.bg, style.border, style.rounded);
         let fg = style.fg.unwrap_or(self.theme.text);
-        FONT_5X7.draw_str(
+        draw_text_line(
+            self.font,
             self.canvas,
             rect.x0 + style.pad_x,
             rect.y0 + style.pad_y,
@@ -704,11 +798,11 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
     /// Semantic pill/chip status badge (matches `cpui::Badge` + `cpui::Tone`).
     pub fn badge(&mut self, text: &str, tone: Tone) -> Response {
-        let (tw, th) = FONT_5X7.measure_str(text);
+        let (tw, th) = self.font.measure_line(text);
         let (bg, fg, border) = self.theme.tone_colors(tone);
         let rect = self.alloc_rect(tw + 8, th + 4);
         self.paint_box(rect, Some(bg), Some(border), 1);
-        FONT_5X7.draw_str(self.canvas, rect.x0 + 4, rect.y0 + 2, text, fg, None);
+        draw_text_line(self.font, self.canvas, rect.x0 + 4, rect.y0 + 2, text, fg, None);
         Response {
             rect,
             ..Response::default()
@@ -717,16 +811,27 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
     /// Compact user / node avatar chip with live [`StatusState`] corner dot (matches `cpui::Avatar`).
     pub fn avatar(&mut self, initials: &str, status: StatusState) -> Response {
-        let rect = self.alloc_rect(16, 13);
+        let fh = self.font.line_height();
+        let h = (fh + 6).max(13);
+        let w = (h + 3).max(16);
+        let rect = self.alloc_rect(w, h);
         self.paint_box(rect, Some(self.theme.surface), Some(self.theme.border), 1);
-        let mut short = FixedText::<3>::new();
+        let mut short = FixedText::<8>::new();
         for ch in initials.chars().take(2) {
             let _ = short.push_str(ch.encode_utf8(&mut [0; 4]));
         }
-        let (tw, th) = FONT_5X7.measure_str(short.as_str());
+        let (tw, th) = self.font.measure_line(short.as_str());
         let tx = rect.x0 + (rect.width() - tw).max(0) / 2;
         let ty = rect.y0 + (rect.height() - th).max(0) / 2;
-        FONT_5X7.draw_str(self.canvas, tx, ty, short.as_str(), self.theme.text, None);
+        draw_text_line(
+            self.font,
+            self.canvas,
+            tx,
+            ty,
+            short.as_str(),
+            self.theme.text,
+            None,
+        );
 
         let dot_color = if self.theme.is_mono() {
             match status {
@@ -783,11 +888,12 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
     /// Keycap shortcut indicator (`[UP]`, `[OK]`, `[TAB]`, matches `cpui::Kbd`).
     pub fn kbd(&mut self, key: &str) -> Response {
-        let (tw, th) = FONT_5X7.measure_str(key);
+        let (tw, th) = self.font.measure_line(key);
         let rect = self.alloc_rect(tw + 6, th + 4);
         self.canvas.fill_rect(rect, self.theme.surface);
         self.canvas.stroke_rect(rect, 1, self.theme.border);
-        FONT_5X7.draw_str(
+        draw_text_line(
+            self.font,
             self.canvas,
             rect.x0 + 3,
             rect.y0 + 2,
@@ -801,26 +907,38 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         }
     }
 
-    /// Callout alert banner with left accent stripe (matches `cpui::Alert`).
+    /// Callout alert banner with left accent stripe and automatic multi-line CJK/word wrapping (matches `cpui::Alert`).
     pub fn alert(&mut self, tone: Tone, title: &str, message: &str) -> IRect {
         let (bg, fg, border) = self.theme.tone_colors(tone);
         let avail_w = self.available_rect().width();
+        let fh = self.font.line_height();
         let has_msg = !message.is_empty();
-        let h = if has_msg { 24 } else { 13 };
+        let inner_txt_w = (avail_w - 10).max(12);
+        let msg_h = if has_msg {
+            measure_text_wrapped(self.font, message, inner_txt_w).1
+        } else {
+            0
+        };
+        let h = if has_msg {
+            (fh + msg_h + 9).max(24)
+        } else {
+            (fh + 6).max(13)
+        };
         let rect = self.alloc_rect(avail_w, h);
         self.canvas.fill_rect(rect, bg);
         self.canvas.stroke_rect(rect, 1, border);
         self.canvas
             .fill_rect(IRect::new(rect.x0, rect.y0, 3, rect.height()), border);
-        FONT_5X7.draw_str(self.canvas, rect.x0 + 6, rect.y0 + 3, title, fg, None);
+        draw_text_line(self.font, self.canvas, rect.x0 + 6, rect.y0 + 3, title, fg, None);
         if has_msg {
-            FONT_5X7.draw_str(
+            draw_text_wrapped(
+                self.font,
                 self.canvas,
                 rect.x0 + 6,
-                rect.y0 + 13,
+                rect.y0 + fh + 6,
+                inner_txt_w,
                 message,
                 self.theme.text,
-                None,
             );
         }
         rect
@@ -908,7 +1026,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         style: Style,
     ) -> Response {
         let key = self.next_widget_key(b"btn");
-        let (tw, th) = FONT_5X7.measure_str(text);
+        let (tw, th) = self.font.measure_line(text);
         let pad_x = if style.pad_x == 0 { 4 } else { style.pad_x };
         let pad_y = if style.pad_y == 0 { 2 } else { style.pad_y };
         let w = style.width.unwrap_or(tw + pad_x * 2);
@@ -987,7 +1105,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
         let text_x = rect.x0 + (rect.width() - tw) / 2;
         let text_y = rect.y0 + (rect.height() - th) / 2;
-        FONT_5X7.draw_str(self.canvas, text_x, text_y, text, fg, None);
+        draw_text_line(self.font, self.canvas, text_x, text_y, text, fg, None);
 
         Response {
             rect,
@@ -1018,7 +1136,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         style: Style,
     ) -> Response {
         let key = self.next_widget_key(b"ibtn");
-        let (tw, th) = FONT_5X7.measure_str(text);
+        let (tw, th) = self.font.measure_line(text);
         let icon_sz = if style.height.unwrap_or(13) >= 18 {
             12
         } else {
@@ -1105,7 +1223,8 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         draw_shapes_rotated(self.canvas, icon_shapes, start_x, icon_y, icon_sz, 0.0, fg);
         if !text.is_empty() {
             let text_y = rect.y0 + (rect.height() - th) / 2;
-            FONT_5X7.draw_str(
+            draw_text_line(
+                self.font,
                 self.canvas,
                 start_x + icon_sz + inner_gap,
                 text_y,
@@ -1144,7 +1263,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     /// Pill toggle switch (`[  |##]` -> `[##|  ]`) with smooth sliding knob & color transition (matches `cpui::Switch`).
     pub fn switch(&mut self, label: &str, on: &mut bool) -> Response {
         let key = self.next_widget_key(b"switch");
-        let (tw, th) = FONT_5X7.measure_str(label);
+        let (tw, th) = self.font.measure_line(label);
         let sw_w = 18;
         let sw_h = 9;
         let gap = if label.is_empty() { 0 } else { 4 };
@@ -1201,7 +1320,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
         if !label.is_empty() {
             let ty = rect.y0 + (rect.height() - th) / 2;
-            FONT_5X7.draw_str(self.canvas, track.x1 + gap, ty, label, row_fg, None);
+            draw_text_line(self.font, self.canvas, track.x1 + gap, ty, label, row_fg, None);
         }
 
         Response {
@@ -1216,7 +1335,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     /// Interactive boolean checkbox (`[x] Label` / `[ ] Label`) with animated center check growth (matches `cpui::Checkbox`).
     pub fn checkbox(&mut self, label: &str, checked: &mut bool) -> Response {
         let key = self.next_widget_key(b"chk");
-        let (tw, th) = FONT_5X7.measure_str(label);
+        let (tw, th) = self.font.measure_line(label);
         let box_size = 9;
         let gap = if label.is_empty() { 0 } else { 4 };
         let w = box_size + gap + tw + 4;
@@ -1266,7 +1385,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
         if !label.is_empty() {
             let ty = rect.y0 + (rect.height() - th) / 2;
-            FONT_5X7.draw_str(self.canvas, box_rect.x1 + gap, ty, label, fg, None);
+            draw_text_line(self.font, self.canvas, box_rect.x1 + gap, ty, label, fg, None);
         }
 
         Response {
@@ -1286,7 +1405,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         value: T,
     ) -> Response {
         let key = self.next_widget_key(b"radio");
-        let (tw, th) = FONT_5X7.measure_str(label);
+        let (tw, th) = self.font.measure_line(label);
         let d = 9;
         let gap = if label.is_empty() { 0 } else { 4 };
         let rect = self.alloc_rect(d + gap + tw + 4, d.max(th) + 2);
@@ -1334,7 +1453,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
         if !label.is_empty() {
             let ty = rect.y0 + (rect.height() - th) / 2;
-            FONT_5X7.draw_str(self.canvas, circle.x1 + gap, ty, label, fg, None);
+            draw_text_line(self.font, self.canvas, circle.x1 + gap, ty, label, fg, None);
         }
 
         Response {
@@ -1439,12 +1558,12 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 if is_focus_or_hover && sel != idx {
                     self.canvas.stroke_rect(cell, 1, self.theme.accent);
                 }
-                let (tw, th) = FONT_5X7.measure_str(label);
+                let (tw, th) = self.font.measure_line(label);
                 let mut cx = cell.x0 + (cell.width() - tw) / 2;
                 let ty = cell.y0 + (cell.height() - th) / 2;
-                let adv = FONT_5X7.advance_x();
                 for ch in label.chars() {
-                    let mid_x = cx + FONT_5X7.glyph_width() / 2;
+                    let adv = self.font.char_advance(ch);
+                    let mid_x = cx + adv / 2;
                     let over_pill = mid_x >= pill.x0 && mid_x < pill.x1;
                     let fg = if over_pill {
                         self.theme.accent_text
@@ -1454,7 +1573,15 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                         self.theme.muted_text
                     };
                     let mut buf = [0u8; 4];
-                    FONT_5X7.draw_str(self.canvas, cx, ty, ch.encode_utf8(&mut buf), fg, None);
+                    draw_text_line(
+                        self.font,
+                        self.canvas,
+                        cx,
+                        ty,
+                        ch.encode_utf8(&mut buf),
+                        fg,
+                        None,
+                    );
                     cx += adv;
                 }
             }
@@ -1524,10 +1651,10 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                     (self.theme.bg, self.theme.muted_text)
                 };
                 self.canvas.fill_rect(cell, bg);
-                let (tw, th) = FONT_5X7.measure_str(title);
+                let (tw, th) = self.font.measure_line(title);
                 let tx = cell.x0 + (cell.width() - tw) / 2;
                 let ty = cell.y0 + (cell.height() - th) / 2;
-                FONT_5X7.draw_str(self.canvas, tx, ty, title, fg, None);
+                draw_text_line(self.font, self.canvas, tx, ty, title, fg, None);
             }
         }
 
@@ -1671,7 +1798,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         width: i32,
     ) -> Response {
         let key = self.next_widget_key(b"sel");
-        let h = 13;
+        let h = (self.font.line_height() + 4).max(13);
         let rect = self.alloc_rect(width, h);
         let (focused, hovered, clicked) = self.next_focus_hit(rect);
 
@@ -1704,14 +1831,22 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
 
         let hot = focused || hovered;
         let (lbl_w, th) = if label.is_empty() {
-            (0, FONT_5X7.glyph_height())
+            (0, self.font.line_height())
         } else {
-            let (w0, h0) = FONT_5X7.measure_str(label);
+            let (w0, h0) = self.font.measure_line(label);
             (w0 + 4, h0)
         };
         if !label.is_empty() {
             let ty = rect.y0 + (h - th) / 2;
-            FONT_5X7.draw_str(self.canvas, rect.x0, ty, label, self.theme.muted_text, None);
+            draw_text_line(
+                self.font,
+                self.canvas,
+                rect.x0,
+                ty,
+                label,
+                self.theme.muted_text,
+                None,
+            );
         }
 
         let box_rect = IRect::new(rect.x0 + lbl_w, rect.y0, (width - lbl_w).max(24), h);
@@ -1730,14 +1865,14 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         let slide_dx = (((*selected as f32) - anim_idx) * 6.0) as i32;
 
         let ty = box_rect.y0 + (h - th) / 2;
-        FONT_5X7.draw_str(self.canvas, box_rect.x0 + 3, ty, "<", fg, None);
-        FONT_5X7.draw_str(self.canvas, box_rect.x1 - 8, ty, ">", fg, None);
+        draw_text_line(self.font, self.canvas, box_rect.x0 + 3, ty, "<", fg, None);
+        draw_text_line(self.font, self.canvas, box_rect.x1 - 9, ty, ">", fg, None);
 
         if let Some(&opt) = options.get(*selected) {
-            let (ow, _) = FONT_5X7.measure_str(opt);
+            let (ow, _) = self.font.measure_line(opt);
             let ox = (box_rect.x0 + (box_rect.width() - ow) / 2 + slide_dx)
-                .clamp(box_rect.x0 + 9, (box_rect.x1 - 9 - ow).max(box_rect.x0 + 9));
-            FONT_5X7.draw_str(self.canvas, ox, ty, opt, fg, None);
+                .clamp(box_rect.x0 + 10, (box_rect.x1 - 10 - ow).max(box_rect.x0 + 10));
+            draw_text_line(self.font, self.canvas, ox, ty, opt, fg, None);
         }
 
         Response {
@@ -1788,7 +1923,16 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 (self.theme.surface, self.theme.text)
             };
             self.paint_box(r, Some(bg), Some(self.theme.border), 1);
-            FONT_5X7.draw_str(self.canvas, r.x0 + 4, r.y0 + 2, sym, fg, None);
+            let (sw, sh) = self.font.measure_line(sym);
+            draw_text_line(
+                self.font,
+                self.canvas,
+                r.x0 + (r.width() - sw) / 2,
+                r.y0 + (r.height() - sh) / 2,
+                sym,
+                fg,
+                None,
+            );
         }
 
         let mid_x0 = prev_rect.x1 + 2;
@@ -1824,7 +1968,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             }
             let mut num = FixedText::<6>::new();
             num.push_u32((p_idx + 1) as u32);
-            let (tw, th) = FONT_5X7.measure_str(num.as_str());
+            let (tw, th) = self.font.measure_line(num.as_str());
             let tx = cx0 + (cell_w - tw) / 2;
             let ty = outer.y0 + (h - th) / 2;
             let mid = tx + tw / 2;
@@ -1833,7 +1977,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             } else {
                 self.theme.muted_text
             };
-            FONT_5X7.draw_str(self.canvas, tx, ty, num.as_str(), fg, None);
+            draw_text_line(self.font, self.canvas, tx, ty, num.as_str(), fg, None);
         }
 
         Response {
@@ -1856,7 +2000,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     ) -> Response {
         let key = self.next_widget_key(b"coll");
         let avail_w = self.available_rect().width();
-        let hdr_h = 12;
+        let hdr_h = (self.font.line_height() + 4).max(12);
         let hdr_rect = self.alloc_rect(avail_w, hdr_h);
 
         let (focused, hovered, clicked) = self.next_focus_hit(hdr_rect);
@@ -1889,17 +2033,18 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         };
         self.paint_box(hdr_rect, Some(bg), Some(self.theme.border), 1);
 
-        draw_icon_rotated(
+        draw_shapes_rotated(
             self.canvas,
-            IconName::ChevronRight,
+            &IconName::ChevronRight.shapes(),
             hdr_rect.x0 + 2,
-            hdr_rect.y0 + 2,
+            hdr_rect.y0 + (hdr_h - 8) / 2,
             8,
             turn * 90.0,
             fg,
         );
-        let (_, th) = FONT_5X7.measure_str(title);
-        FONT_5X7.draw_str(
+        let (_, th) = self.font.measure_line(title);
+        draw_text_line(
+            self.font,
             self.canvas,
             hdr_rect.x0 + 13,
             hdr_rect.y0 + (hdr_h - th) / 2,
@@ -1933,6 +2078,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             let mut child_ui = Ui {
                 canvas: &mut clipped,
                 anim: self.anim.as_deref_mut(),
+                font: self.font,
                 bounds: full_virtual,
                 cursor_x: full_virtual.x0,
                 cursor_y: full_virtual.y0,
@@ -1990,7 +2136,7 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     ) -> Response {
         let key = self.next_widget_key(b"tree");
         let avail_w = self.available_rect().width();
-        let h = 11;
+        let h = (self.font.line_height() + 3).max(11);
         let rect = self.alloc_rect(avail_w, h);
         let (focused, hovered, clicked) = self.next_focus_hit(rect);
         if clicked && has_children {
@@ -2022,12 +2168,13 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.canvas.fill_rect(rect, bg);
 
         let indent = rect.x0 + 2 + (depth as i32) * 8;
+        let iy = rect.y0 + (h - 9).max(0) / 2;
         if has_children {
-            draw_icon_rotated(
+            draw_shapes_rotated(
                 self.canvas,
-                IconName::ChevronRight,
+                &IconName::ChevronRight.shapes(),
                 indent,
-                rect.y0 + 1,
+                iy,
                 8,
                 turn * 90.0,
                 fg,
@@ -2037,14 +2184,30 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             } else {
                 IconName::Folder.shapes()
             };
-            draw_shapes_rotated(self.canvas, &folder_shapes, indent + 9, rect.y0 + 1, 9, 0.0, fg);
+            draw_shapes_rotated(self.canvas, &folder_shapes, indent + 9, iy, 9, 0.0, fg);
         } else {
-            draw_icon(self.canvas, IconName::FileCode, indent + 6, rect.y0 + 1, 9, fg);
+            draw_shapes_rotated(
+                self.canvas,
+                &IconName::FileCode.shapes(),
+                indent + 6,
+                iy,
+                9,
+                0.0,
+                fg,
+            );
         }
 
         let text_x = indent + if has_children { 20 } else { 17 };
-        let (_, th) = FONT_5X7.measure_str(label);
-        FONT_5X7.draw_str(self.canvas, text_x, rect.y0 + (h - th) / 2, label, fg, None);
+        let (_, th) = self.font.measure_line(label);
+        draw_text_line(
+            self.font,
+            self.canvas,
+            text_x,
+            rect.y0 + (h - th) / 2,
+            label,
+            fg,
+            None,
+        );
 
         Response {
             rect,
@@ -2179,10 +2342,10 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             .fill_rect(IRect::new(cx as i32 - 1, cy as i32 - 1, 3, 3), self.theme.text);
 
         if !label.is_empty() {
-            let (tw, th) = FONT_5X7.measure_str(label);
+            let (tw, th) = self.font.measure_line(label);
             let tx = rect.x0 + (sz - tw) / 2;
             let ty = (rect.y1 - th - 1).max(rect.y0);
-            FONT_5X7.draw_str(self.canvas, tx, ty, label, self.theme.text, None);
+            draw_text_line(self.font, self.canvas, tx, ty, label, self.theme.text, None);
         }
         rect
     }
@@ -2216,13 +2379,14 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 )
             };
             let pill_w = (slot_w - 3).max(8);
-            let pill = IRect::new(x0, rect.y0, pill_w, 11);
+            let pill_h = (self.font.line_height() + 4).max(11);
+            let pill = IRect::new(x0, rect.y0, pill_w, pill_h);
             self.canvas.fill_rect(pill, bg);
             self.canvas.stroke_rect(pill, 1, self.theme.border);
-            let (tw, th) = FONT_5X7.measure_str(lbl);
+            let (tw, th) = self.font.measure_line(lbl);
             let tx = pill.x0 + (pill.width() - tw).max(0) / 2;
             let ty = pill.y0 + (pill.height() - th) / 2;
-            FONT_5X7.draw_str(self.canvas, tx, ty, lbl, fg, None);
+            draw_text_line(self.font, self.canvas, tx, ty, lbl, fg, None);
         }
         rect
     }
@@ -2242,23 +2406,19 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         self.canvas.stroke_rect(rect, 1, self.theme.border);
 
         let col_w = (width - 2) / (COLS.max(1) as i32);
-        let max_cell_chars = (((col_w - 5).max(0) + 1) / FONT_5X7.advance_x()).max(0) as usize;
-        fn clip_cell(s: &str, max_chars: usize) -> &str {
-            match s.char_indices().nth(max_chars) {
-                Some((b, _)) => &s[..b],
-                None => s,
-            }
-        }
+        let max_cell_px = (col_w - 5).max(0);
+        let fh = self.font.line_height();
         let hdr_rect = IRect::new(rect.x0 + 1, rect.y0 + 1, width - 2, row_height - 1);
         self.canvas.fill_rect(hdr_rect, self.theme.bg);
         for (c, &h_txt) in headers.iter().enumerate() {
             let cx = rect.x0 + 3 + (c as i32) * col_w;
-            let cy = hdr_rect.y0 + (hdr_rect.height() - FONT_5X7.glyph_height()).max(0) / 2;
-            FONT_5X7.draw_str(
+            let cy = hdr_rect.y0 + (hdr_rect.height() - fh).max(0) / 2;
+            draw_text_line(
+                self.font,
                 self.canvas,
                 cx,
                 cy,
-                clip_cell(h_txt, max_cell_chars),
+                clip_text_px(self.font, h_txt, max_cell_px),
                 self.theme.muted_text,
                 None,
             );
@@ -2273,12 +2433,13 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             if !r_rect.intersect(clip).is_empty() {
                 for (c, &cell) in row.iter().enumerate() {
                     let cx = rect.x0 + 3 + (c as i32) * col_w;
-                    let cy = r_rect.y0 + (r_rect.height() - FONT_5X7.glyph_height()).max(0) / 2;
-                    FONT_5X7.draw_str(
+                    let cy = r_rect.y0 + (r_rect.height() - fh).max(0) / 2;
+                    draw_text_line(
+                        self.font,
                         self.canvas,
                         cx,
                         cy,
-                        clip_cell(cell, max_cell_chars),
+                        clip_text_px(self.font, cell, max_cell_px),
                         self.theme.text,
                         None,
                     );
@@ -2394,14 +2555,10 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                 } else {
                     self.theme.text
                 };
-                let ty = row_rect.y0 + (row_rect.height() - FONT_5X7.glyph_height()).max(0) / 2;
+                let ty = row_rect.y0 + (row_rect.height() - self.font.line_height()).max(0) / 2;
                 let max_text_w = (row_rect.width() - 6).max(0);
-                let max_chars = ((max_text_w + 1) / FONT_5X7.advance_x()).max(0) as usize;
-                let clipped_item = match raw_item.char_indices().nth(max_chars) {
-                    Some((byte_idx, _)) => &raw_item[..byte_idx],
-                    None => raw_item,
-                };
-                FONT_5X7.draw_str(&mut clipped, row_rect.x0 + 3, ty, clipped_item, fg, None);
+                let clipped_item = clip_text_px(self.font, raw_item, max_text_w);
+                draw_text_line(self.font, &mut clipped, row_rect.x0 + 3, ty, clipped_item, fg, None);
             }
         }
 
@@ -2434,7 +2591,8 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
     /// (`Motion::SPRING`) while `open == true` and slides back out when dismissed (matches `cpui::Toasts`).
     pub fn toast(&mut self, open: bool, tone: Tone, title: &str, screen: IRect) -> IRect {
         let key = self.next_widget_key(b"toast");
-        let h = 14;
+        let fh = self.font.line_height();
+        let h = (fh + 6).max(14);
         let margin_x = if screen.width() <= 132 { 3 } else { 12 };
         let w = (screen.width() - margin_x * 2).clamp(48, 220);
         let x0 = screen.x0 + (screen.width() - w) / 2;
@@ -2468,15 +2626,27 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
             Tone::Danger => IconName::Error.shapes(),
             Tone::Info | Tone::Neutral => IconName::Bell.shapes(),
         };
-        draw_shapes_rotated(self.canvas, &icon_shapes, rect.x0 + 5, rect.y0 + 3, 8, 0.0, fg);
+        draw_shapes_rotated(
+            self.canvas,
+            &icon_shapes,
+            rect.x0 + 5,
+            rect.y0 + (h - 8) / 2,
+            8,
+            0.0,
+            fg,
+        );
 
         let max_w = (rect.width() - 18).max(0);
-        let max_chars = ((max_w + 1) / FONT_5X7.advance_x()).max(0) as usize;
-        let clipped_txt = match title.char_indices().nth(max_chars) {
-            Some((b, _)) => &title[..b],
-            None => title,
-        };
-        FONT_5X7.draw_str(self.canvas, rect.x0 + 16, rect.y0 + 3, clipped_txt, fg, None);
+        let clipped_txt = clip_text_px(self.font, title, max_w);
+        draw_text_line(
+            self.font,
+            self.canvas,
+            rect.x0 + 16,
+            rect.y0 + (h - fh).max(0) / 2,
+            clipped_txt,
+            fg,
+            None,
+        );
         rect
     }
 
@@ -2519,30 +2689,34 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
         );
         self.paint_box(rect, Some(self.theme.surface), Some(self.theme.accent), 1);
 
-        FONT_5X7.draw_str(
+        let fh = self.font.line_height();
+        draw_text_line(
+            self.font,
             self.canvas,
             rect.x0 + 5,
-            rect.y0 + 4,
+            rect.y0 + 3,
             title,
             self.theme.text,
             None,
         );
         self.canvas
-            .draw_hline(rect.x0 + 3, rect.y0 + 13, rect.width() - 6, self.theme.border);
-        FONT_5X7.draw_str(
+            .draw_hline(rect.x0 + 3, rect.y0 + fh + 5, rect.width() - 6, self.theme.border);
+        draw_text_wrapped(
+            self.font,
             self.canvas,
             rect.x0 + 5,
-            rect.y0 + 17,
+            rect.y0 + fh + 8,
+            (rect.width() - 10).max(16),
             message,
             self.theme.muted_text,
-            None,
         );
 
         let mut action = DialogAction::None;
-        let btn_y = rect.y1 - 14;
-        let btn_w = 30;
-        let cancel_r = IRect::new(rect.x1 - btn_w * 2 - 8, btn_y, btn_w, 11);
-        let ok_r = IRect::new(rect.x1 - btn_w - 4, btn_y, btn_w, 11);
+        let btn_h = (fh + 4).max(11);
+        let btn_y = rect.y1 - btn_h - 3;
+        let btn_w = (self.font.measure_line("确认").0 + 10).max(30);
+        let cancel_r = IRect::new(rect.x1 - btn_w * 2 - 8, btn_y, btn_w, btn_h);
+        let ok_r = IRect::new(rect.x1 - btn_w - 4, btn_y, btn_w, btn_h);
 
         if *open {
             let (c_foc, c_hov, c_clk) = self.next_focus_hit(cancel_r);
@@ -2558,8 +2732,9 @@ impl<'a, C: Canvas + ?Sized> Ui<'a, C> {
                     (self.theme.bg, self.theme.text)
                 };
                 self.paint_box(r, Some(bg), Some(self.theme.border), 1);
-                let (tw, th) = FONT_5X7.measure_str(txt);
-                FONT_5X7.draw_str(
+                let (tw, th) = self.font.measure_line(txt);
+                draw_text_line(
+                    self.font,
                     self.canvas,
                     r.x0 + (r.width() - tw) / 2,
                     r.y0 + (r.height() - th) / 2,
@@ -2647,4 +2822,19 @@ fn draw_gauge_arc<C: Canvas + ?Sized>(
         draw_gauge_line(canvas, bounds, prev, cur, color);
         prev = cur;
     }
+}
+
+fn clip_text_px<'a>(font: &dyn TextFont, s: &'a str, max_px: i32) -> &'a str {
+    if max_px <= 0 {
+        return "";
+    }
+    let mut w = 0i32;
+    for (byte_idx, ch) in s.char_indices() {
+        let adv = font.char_advance(ch);
+        if w + adv > max_px {
+            return &s[..byte_idx];
+        }
+        w += adv;
+    }
+    s
 }

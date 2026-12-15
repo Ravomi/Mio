@@ -1,8 +1,384 @@
-//! Ultra-compact `no_std` bitmap font rendering (475 bytes Flash for printable ASCII).
+//! `#![no_std]` zero-heap typography engine:
+//! - [`BitmapFont`] & [`FONT_5X7`] (ultra-compact `475 B` 5×7 printable ASCII bitmap font).
+//! - [`TextFont`] & [`PackedFont`] (`1 / 2 / 4 / 8 bpp` anti-aliased proportional + CJK + symbol
+//!   subset font engine with `O(log N)` binary-search glyph lookup, `lv_font_conv`-class bit packing,
+//!   and automatic [`FONT_5X7`] fallback).
+//! - [`WrappedLineIter`], [`measure_text_wrapped`], and [`draw_text_wrapped`] (zero-heap automatic
+//!   line wrapping across `\n`, ASCII word spaces, CJK ideographs, fullwidth punctuation, and symbols).
 
 use crate::IRect;
 use crate::pixel::Color;
 use crate::surface::Canvas;
+
+struct DynCanvasWrap<'a, C: Canvas + ?Sized>(&'a mut C);
+
+impl<C: Canvas + ?Sized> Canvas for DynCanvasWrap<'_, C> {
+    #[inline]
+    fn clip_rect(&self) -> IRect {
+        self.0.clip_rect()
+    }
+    #[inline]
+    fn clear(&mut self, color: Color) {
+        self.0.clear(color);
+    }
+    #[inline]
+    fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
+        self.0.set_pixel(x, y, color);
+    }
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, fg: Color, alpha: u8) {
+        self.0.blend_pixel(x, y, fg, alpha);
+    }
+    #[inline]
+    fn fill_rect(&mut self, rect: IRect, color: Color) {
+        self.0.fill_rect(rect, color);
+    }
+    #[inline]
+    fn blend_alpha_mask(
+        &mut self,
+        pos: (i32, i32),
+        width: usize,
+        height: usize,
+        bpp: u8,
+        packed: &[u8],
+        fg: Color,
+    ) {
+        self.0
+            .blend_alpha_mask(pos, width, height, bpp, packed, fg);
+    }
+}
+
+/// Object-safe `#![no_std]` proportional, multi-size, anti-aliased & CJK-capable font interface.
+///
+/// Implemented by both [`Font5x7`] (`7px` 1-bpp ASCII) and [`PackedFont`] (`1/2/4/8 bpp` CJK & multi-size).
+pub trait TextFont: Sync {
+    /// Nominal line height in physical pixels.
+    fn line_height(&self) -> i32;
+
+    /// Baseline ascent from top of line box in physical pixels.
+    fn ascent(&self) -> i32;
+
+    /// Horizontal advance of a single character in physical pixels.
+    fn char_advance(&self, ch: char) -> i32;
+
+    /// Measures a single line of UTF-8 text (`(width, height)` in physical pixels).
+    fn measure_line(&self, text: &str) -> (i32, i32) {
+        let mut w = 0i32;
+        for ch in text.chars() {
+            if ch == '\n' {
+                break;
+            }
+            w += self.char_advance(ch);
+        }
+        (w, self.line_height())
+    }
+
+    /// Draws a single line of UTF-8 text onto an object-safe [`Canvas`].
+    fn draw_line_dyn(
+        &self,
+        canvas: &mut dyn Canvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        fg: Color,
+        bg: Option<Color>,
+    ) -> IRect;
+}
+
+/// Ergonomic extension helpers for any [`TextFont`] on any generic `C: Canvas + ?Sized`.
+pub fn draw_text_line<C: Canvas + ?Sized>(
+    font: &dyn TextFont,
+    canvas: &mut C,
+    x: i32,
+    y: i32,
+    text: &str,
+    fg: Color,
+    bg: Option<Color>,
+) -> IRect {
+    let mut wrap = DynCanvasWrap(canvas);
+    font.draw_line_dyn(&mut wrap, x, y, text, fg, bg)
+}
+
+/// Returns `true` for CJK ideographs, Kana, Hangul, fullwidth punctuation, and Emoji where a line
+/// break is permitted immediately after (or before) the character without requiring ASCII spaces.
+#[inline]
+pub const fn is_cjk_breakable(ch: char) -> bool {
+    let u = ch as u32;
+    (u >= 0x2E80 && u <= 0x9FFF)
+        || (u >= 0xF900 && u <= 0xFAFF)
+        || (u >= 0xFE30 && u <= 0xFE6F)
+        || (u >= 0xFF01 && u <= 0xFFEF)
+        || (u >= 0x1F300 && u <= 0x1FAFF)
+}
+
+/// Zero-heap iterator yielding wrapped UTF-8 line slices fitting within `max_width` pixels.
+///
+/// Honors explicit `\n`, breaks on ASCII spaces for Latin words, breaks cleanly between CJK
+/// ideographs / fullwidth punctuation, and falls back to character-level breaking if a single
+/// unspaced token exceeds `max_width`.
+pub struct WrappedLineIter<'a> {
+    font: &'a dyn TextFont,
+    rem: &'a str,
+    max_width: i32,
+    done: bool,
+}
+
+impl<'a> WrappedLineIter<'a> {
+    #[inline]
+    pub fn new(font: &'a dyn TextFont, text: &'a str, max_width: i32) -> Self {
+        Self {
+            font,
+            rem: text,
+            max_width: max_width.max(1),
+            done: text.is_empty(),
+        }
+    }
+}
+
+impl<'a> Iterator for WrappedLineIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        if self.rem.is_empty() {
+            self.done = true;
+            return None;
+        }
+
+        let mut width = 0i32;
+        let mut last_break_end: Option<(usize, usize)> = None;
+
+        for (chars_in_line, (byte_idx, ch)) in self.rem.char_indices().enumerate() {
+            let ch_len = ch.len_utf8();
+            if ch == '\n' {
+                let line = &self.rem[..byte_idx];
+                self.rem = &self.rem[byte_idx + 1..];
+                if self.rem.is_empty() {
+                    self.done = true;
+                }
+                return Some(line);
+            }
+
+            let adv = self.font.char_advance(ch);
+            if chars_in_line > 0 && width + adv > self.max_width {
+                if ch == ' ' || ch == '\t' {
+                    let line = &self.rem[..byte_idx];
+                    self.rem = self.rem[byte_idx + ch_len..].trim_start_matches(' ');
+                    if self.rem.is_empty() {
+                        self.done = true;
+                    }
+                    return Some(line);
+                }
+                if let Some((end_b, next_b)) = last_break_end {
+                    let line = &self.rem[..end_b];
+                    self.rem = &self.rem[next_b..];
+                    if self.rem.is_empty() {
+                        self.done = true;
+                    }
+                    return Some(line);
+                }
+                // Single token wider than max_width: break at current char boundary
+                let line = &self.rem[..byte_idx];
+                self.rem = &self.rem[byte_idx..];
+                return Some(line);
+            }
+
+            width += adv;
+
+            if ch == ' ' || ch == '\t' {
+                last_break_end = Some((byte_idx, byte_idx + ch_len));
+            } else if is_cjk_breakable(ch) {
+                let after = byte_idx + ch_len;
+                last_break_end = Some((after, after));
+            }
+        }
+
+        let line = self.rem;
+        self.rem = "";
+        self.done = true;
+        Some(line)
+    }
+}
+
+/// Measures multi-line wrapped UTF-8 text (`(max_line_width, total_height)` in physical pixels).
+pub fn measure_text_wrapped(font: &dyn TextFont, text: &str, max_width: i32) -> (i32, i32) {
+    let lh = font.line_height();
+    if text.is_empty() {
+        return (0, lh);
+    }
+    let mut widest = 0i32;
+    let mut lines = 0i32;
+    for line in WrappedLineIter::new(font, text, max_width) {
+        let (w, _) = font.measure_line(line);
+        if w > widest {
+            widest = w;
+        }
+        lines += 1;
+    }
+    (widest, (lines.max(1)) * lh)
+}
+
+/// Draws multi-line wrapped UTF-8 text starting at `(x, y)` within `max_width` and returns its bounds.
+pub fn draw_text_wrapped<C: Canvas + ?Sized>(
+    font: &dyn TextFont,
+    canvas: &mut C,
+    x: i32,
+    y: i32,
+    max_width: i32,
+    text: &str,
+    fg: Color,
+) -> IRect {
+    let lh = font.line_height();
+    let clip = canvas.clip_rect();
+    let mut cur_y = y;
+    let mut widest = 0i32;
+    let mut wrap = DynCanvasWrap(canvas);
+
+    for line in WrappedLineIter::new(font, text, max_width) {
+        if cur_y + lh > clip.y0 && cur_y < clip.y1 {
+            let r = font.draw_line_dyn(&mut wrap, x, cur_y, line, fg, None);
+            if r.width() > widest {
+                widest = r.width();
+            }
+        } else {
+            let (w, _) = font.measure_line(line);
+            if w > widest {
+                widest = w;
+            }
+        }
+        cur_y += lh;
+    }
+    IRect::new(x, y, widest, (cur_y - y).max(lh))
+}
+
+/// Glyph descriptor inside an offline-packed [`PackedFont`] (`lv_font_conv`-equivalent format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedGlyph {
+    /// Unicode scalar value (table MUST be sorted ascending by `ch` for `O(log N)` binary search).
+    pub ch: char,
+    /// Horizontal cursor advance in pixels.
+    pub advance_x: u8,
+    /// Horizontal bearing offset from cursor `x` in pixels.
+    pub offset_x: i8,
+    /// Vertical offset from top of line box (`y`) in pixels.
+    pub offset_y: i8,
+    /// Bitmap bounding box width in pixels.
+    pub width: u8,
+    /// Bitmap bounding box height in pixels.
+    pub height: u8,
+    /// Byte offset into [`PackedFont::data`].
+    pub data_offset: u32,
+}
+
+/// `#![no_std]` zero-heap `1 / 2 / 4 / 8 bpp` anti-aliased proportional & CJK subset font.
+///
+/// Generated offline by `tools/cpui-fontconv` from any `.ttf` / `.otf` font (such as SimSun,
+/// HarmonyOS Sans SC, or Noto Sans CJK) and stored purely in Flash `.rodata` (`0` RAM / `0` Heap).
+#[derive(Debug, Clone, Copy)]
+pub struct PackedFont {
+    /// Line height in physical pixels.
+    pub line_height: u8,
+    /// Baseline ascent from top of line box in physical pixels.
+    pub ascent: u8,
+    /// Bits per alpha sample (`1`, `2`, `4`, or `8`).
+    pub bpp: u8,
+    /// Sorted glyph table (`O(log N)` binary search).
+    pub glyphs: &'static [PackedGlyph],
+    /// Tightly MSB-first bit-packed glyph alpha bitmaps in `.rodata`.
+    pub data: &'static [u8],
+}
+
+impl PackedFont {
+    /// Looks up `ch` via `O(log N)` binary search.
+    #[inline]
+    pub fn lookup(&self, ch: char) -> Option<&'static PackedGlyph> {
+        self.glyphs
+            .binary_search_by_key(&(ch as u32), |g| g.ch as u32)
+            .ok()
+            .map(|idx| &self.glyphs[idx])
+    }
+}
+
+impl TextFont for PackedFont {
+    #[inline]
+    fn line_height(&self) -> i32 {
+        self.line_height as i32
+    }
+
+    #[inline]
+    fn ascent(&self) -> i32 {
+        self.ascent as i32
+    }
+
+    #[inline]
+    fn char_advance(&self, ch: char) -> i32 {
+        if let Some(g) = self.lookup(ch) {
+            g.advance_x as i32
+        } else if ch.is_ascii() {
+            FONT_5X7.advance_x()
+        } else {
+            self.line_height as i32
+        }
+    }
+
+    fn draw_line_dyn(
+        &self,
+        canvas: &mut dyn Canvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        fg: Color,
+        bg: Option<Color>,
+    ) -> IRect {
+        let lh = self.line_height as i32;
+        let clip = canvas.clip_rect();
+        if let Some(bg_c) = bg {
+            let (tw, _) = self.measure_line(text);
+            canvas.fill_rect(IRect::new(x, y, tw, lh), bg_c);
+        }
+        let mut cursor_x = x;
+        for ch in text.chars() {
+            if ch == '\n' {
+                break;
+            }
+            if let Some(g) = self.lookup(ch) {
+                let adv = g.advance_x as i32;
+                let gx = cursor_x + g.offset_x as i32;
+                let gy = y + g.offset_y as i32;
+                let gw = g.width as usize;
+                let gh = g.height as usize;
+                if gw > 0
+                    && gh > 0
+                    && gx + (gw as i32) > clip.x0
+                    && gx < clip.x1
+                    && gy + (gh as i32) > clip.y0
+                    && gy < clip.y1
+                {
+                    let total_bits = gw * gh * (self.bpp as usize);
+                    let byte_len = total_bits.div_ceil(8);
+                    let start = g.data_offset as usize;
+                    if let Some(slice) = self.data.get(start..start + byte_len) {
+                        canvas.blend_alpha_mask((gx, gy), gw, gh, self.bpp, slice, fg);
+                    }
+                }
+                cursor_x += adv;
+            } else if ch.is_ascii() {
+                // Automatic compact ASCII fallback if subset omitted an ASCII glyph
+                let y_off = y + (lh - FONT_5X7.glyph_height()).max(0) / 2;
+                FONT_5X7.draw_char(canvas, cursor_x, y_off, ch, fg, None);
+                cursor_x += FONT_5X7.advance_x();
+            } else {
+                // Missing CJK placeholder box
+                let box_sz = (lh - 2).max(6);
+                canvas.stroke_rect(IRect::new(cursor_x + 1, y + 1, box_sz - 2, box_sz), 1, fg);
+                cursor_x += lh;
+            }
+        }
+        IRect::new(x, y, (cursor_x - x).max(0), lh)
+    }
+}
 
 /// Fixed-pitch monochrome bitmap font interface.
 pub trait BitmapFont {
@@ -131,6 +507,40 @@ impl BitmapFont for Font5x7 {
                 }
             }
         }
+    }
+}
+
+impl TextFont for Font5x7 {
+    #[inline]
+    fn line_height(&self) -> i32 {
+        7
+    }
+
+    #[inline]
+    fn ascent(&self) -> i32 {
+        7
+    }
+
+    #[inline]
+    fn char_advance(&self, _ch: char) -> i32 {
+        6
+    }
+
+    #[inline]
+    fn measure_line(&self, text: &str) -> (i32, i32) {
+        self.measure_str(text)
+    }
+
+    fn draw_line_dyn(
+        &self,
+        canvas: &mut dyn Canvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        fg: Color,
+        bg: Option<Color>,
+    ) -> IRect {
+        self.draw_str(canvas, x, y, text, fg, bg)
     }
 }
 

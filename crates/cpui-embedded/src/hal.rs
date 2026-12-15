@@ -24,6 +24,7 @@ use embedded_hal::i2c::{
 use embedded_hal::spi::SpiDevice;
 
 use crate::IRect;
+use crate::accel::AsyncDisplaySink;
 use crate::pal::{InputSource, PalEvent};
 use crate::pixel::Rgb565;
 use crate::render::{DisplaySink, MonoPageSink};
@@ -344,6 +345,134 @@ where
             self.spi.write(&chunk[..filled]).map_err(HalError::Bus)?;
         }
         Ok(())
+    }
+}
+
+/// Non-blocking SPI DMA bus abstraction for ping-pong double-strip streaming ([`St7789Dma`]).
+///
+/// Maps directly onto MCU peripheral DMA channels (`STM32 GPDMA/DMA1`, `ESP32 GDMA`, `RP2040 DMA`):
+/// - [`Self::write_blocking`] transmits short `1..4`-byte command headers (`CASET`, `RASET`, `RAMWR`).
+/// - [`Self::start_dma_rgb565_be`] kicks off non-blocking big-endian 16-bit DMA transfer of `pixels`
+///   (many SPI peripherals support hardware 16-bit byte-swap `DATASIZE=16bit` with zero copy!).
+/// - [`Self::wait_dma_idle`] blocks only if the previous strip's DMA is still shifting out.
+pub trait AsyncSpiDma {
+    type Error;
+
+    /// Synchronously transmits a short command/parameter slice (typically 1–4 bytes).
+    fn write_blocking(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+
+    /// Begins an asynchronous DMA transfer of `pixels` (`RGB565` big-endian wire order).
+    ///
+    /// `pixels` is guaranteed by [`crate::render_strips_dma_ping_pong`] to stay valid and immutable
+    /// until [`Self::wait_dma_idle`] returns.
+    fn start_dma_rgb565_be(&mut self, pixels: &[Rgb565]) -> Result<(), Self::Error>;
+
+    /// Waits for any in-flight DMA burst started by [`Self::start_dma_rgb565_be`] to finish.
+    fn wait_dma_idle(&mut self) -> Result<(), Self::Error>;
+}
+
+/// Asynchronous DMA-capable ST7789 driver implementing [`AsyncDisplaySink<Rgb565>`] for
+/// [`crate::render_strips_dma_ping_pong`] and [`crate::render_strips_accelerated_dma`].
+pub struct St7789Dma<DMA, DC, RST = NoPin> {
+    dma_spi: DMA,
+    dc: DC,
+    rst: RST,
+    config: St7789Config,
+}
+
+impl<DMA, DC, RST, PinErr> St7789Dma<DMA, DC, RST>
+where
+    DMA: AsyncSpiDma,
+    DC: OutputPin<Error = PinErr>,
+    RST: OutputPin<Error = PinErr>,
+{
+    pub const fn new(dma_spi: DMA, dc: DC, rst: RST, config: St7789Config) -> Self {
+        Self {
+            dma_spi,
+            dc,
+            rst,
+            config,
+        }
+    }
+
+    #[inline]
+    pub const fn bounds(&self) -> IRect {
+        self.config.bounds()
+    }
+
+    #[inline]
+    pub fn bus_mut(&mut self) -> &mut DMA {
+        &mut self.dma_spi
+    }
+
+    pub fn init(&mut self, delay: &mut impl DelayNs) -> Result<(), HalError<DMA::Error, PinErr>> {
+        self.rst.set_low().map_err(HalError::Pin)?;
+        delay.delay_ms(10);
+        self.rst.set_high().map_err(HalError::Pin)?;
+        delay.delay_ms(120);
+        self.write_cmd(0x01, &[])?;
+        delay.delay_ms(150);
+        self.write_cmd(0x11, &[])?;
+        delay.delay_ms(120);
+        self.write_cmd(0x3A, &[0x55])?;
+        self.write_cmd(0x36, &[self.config.madctl])?;
+        self.write_cmd(if self.config.invert_colors { 0x21 } else { 0x20 }, &[])?;
+        self.write_cmd(0x13, &[])?;
+        delay.delay_ms(10);
+        self.write_cmd(0x29, &[])?;
+        delay.delay_ms(20);
+        Ok(())
+    }
+
+    fn write_cmd(&mut self, cmd: u8, data: &[u8]) -> Result<(), HalError<DMA::Error, PinErr>> {
+        self.dc.set_low().map_err(HalError::Pin)?;
+        self.dma_spi.write_blocking(&[cmd]).map_err(HalError::Bus)?;
+        if !data.is_empty() {
+            self.dc.set_high().map_err(HalError::Pin)?;
+            self.dma_spi.write_blocking(data).map_err(HalError::Bus)?;
+        }
+        Ok(())
+    }
+
+    fn set_address_window(&mut self, rect: IRect) -> Result<(), HalError<DMA::Error, PinErr>> {
+        let xs = (rect.x0 as u16).saturating_add(self.config.x_offset);
+        let xe = ((rect.x1 - 1) as u16).saturating_add(self.config.x_offset);
+        let ys = (rect.y0 as u16).saturating_add(self.config.y_offset);
+        let ye = ((rect.y1 - 1) as u16).saturating_add(self.config.y_offset);
+        self.write_cmd(0x2A, &[(xs >> 8) as u8, xs as u8, (xe >> 8) as u8, xe as u8])?;
+        self.write_cmd(0x2B, &[(ys >> 8) as u8, ys as u8, (ye >> 8) as u8, ye as u8])?;
+        Ok(())
+    }
+}
+
+impl<DMA, DC, RST, PinErr> AsyncDisplaySink<Rgb565> for St7789Dma<DMA, DC, RST>
+where
+    DMA: AsyncSpiDma,
+    DC: OutputPin<Error = PinErr>,
+    RST: OutputPin<Error = PinErr>,
+{
+    type Error = HalError<DMA::Error, PinErr>;
+
+    fn start_dma(&mut self, rect: IRect, pixels: &[Rgb565]) -> Result<(), Self::Error> {
+        let clipped = rect.intersect(self.config.bounds());
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        let needed = (clipped.width() as usize) * (clipped.height() as usize);
+        if pixels.len() < needed {
+            return Ok(());
+        }
+        self.set_address_window(clipped)?;
+        self.dc.set_low().map_err(HalError::Pin)?;
+        self.dma_spi.write_blocking(&[0x2C]).map_err(HalError::Bus)?;
+        self.dc.set_high().map_err(HalError::Pin)?;
+        self.dma_spi
+            .start_dma_rgb565_be(&pixels[..needed])
+            .map_err(HalError::Bus)
+    }
+
+    fn wait_dma_idle(&mut self) -> Result<(), Self::Error> {
+        self.dma_spi.wait_dma_idle().map_err(HalError::Bus)
     }
 }
 
