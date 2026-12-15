@@ -27,4 +27,8 @@ softbuffer = { workspace = true, optional = true }
 name = "simulator"
 required-features = ["os"]
 
+[[example]]
+name = "designer"
+required-features = ["os"]
+
 [lints]
