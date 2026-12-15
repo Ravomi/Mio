@@ -3,12 +3,32 @@ name = "cpui-embedded"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+description = "Unofficial no_std zero-heap CPU immediate-mode UI and PAL for OLED/TFT MCUs, Linux fbdev MPUs, and desktop hosts"
+repository = "https://github.com/Ravomi/cpui-embedded"
 publish = false
 
 [features]
 default = []
+embedded = ["dep:embedded-hal"]
+defmt = ["dep:defmt"]
 std = []
 linux-fb = ["std"]
+os = ["std", "dep:winit", "dep:softbuffer"]
 
 [dependencies]
 libm = "0.2"
+embedded-hal = { version = "1.0", optional = true }
+defmt = { version = "1", optional = true }
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
+
+[[example]]
+name = "simulator"
+required-features = ["os"]
+
+[profile.firmware]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

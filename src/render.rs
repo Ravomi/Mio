@@ -25,6 +25,7 @@ pub trait MonoPageSink {
 
 /// Summary statistics returned by a render pass (useful for benchmarking SPI/bus traffic).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FrameStats {
     /// Number of strip/page flush calls issued to the sink.
     pub flushes: u32,

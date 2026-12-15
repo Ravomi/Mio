@@ -2,6 +2,7 @@
 
 /// Device-independent sRGB color with alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -60,6 +61,7 @@ impl Color {
 
 /// 1-bit monochrome pixel for u8g2-class OLED/LCD panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Mono1(pub bool);
 
 impl Mono1 {
@@ -69,6 +71,7 @@ impl Mono1 {
 
 /// 16-bit RGB565 pixel for SPI TFT MCUs (e.g. ST7789) and low-memory Linux MPUs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Rgb565(pub u16);
 
@@ -89,6 +92,7 @@ impl Rgb565 {
 
 /// 32-bit XRGB8888 pixel (`0x00RRGGBB`) for Linux `/dev/fb0`, DRM/KMS, and desktop `softbuffer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Xrgb8888(pub u32);
 

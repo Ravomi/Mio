@@ -3,23 +3,32 @@
 pub mod damage;
 pub mod font;
 mod geometry;
+#[cfg(feature = "embedded")]
+pub mod hal;
 #[cfg(all(feature = "linux-fb", target_os = "linux"))]
 pub mod linux_fb;
+#[cfg(feature = "os")]
+pub mod os;
+pub mod pal;
 pub mod pixel;
 pub mod render;
 pub mod surface;
+pub mod text;
 pub mod ui;
 
 pub use damage::{DamageList, MonoPage, PageIter, StripIter};
 pub use font::{BitmapFont, FONT_5X7, Font5x7};
 pub use geometry::{Corners, Rect};
+pub use pal::{Clock, EmbeddedPal, FrameInput, InputSource, InputTracker, NullInput, Pal, PalError, PalEvent};
 pub use pixel::{Color, Mono1, Pixel, Rgb565, Xrgb8888};
 pub use render::{DisplaySink, FrameStats, MonoPageSink, render_mono_pages, render_strips};
 pub use surface::{Canvas, MonoPageBuffer, StripBuffer};
-pub use ui::{Input, Response, Style, Theme, Ui};
+pub use text::FixedText;
+pub use ui::{App, Axis, ButtonVariant, Input, Response, Style, Theme, Tone, Ui};
 
 /// Physical pixel bounds, exclusive right and bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct IRect {
     pub x0: i32,
     pub y0: i32,

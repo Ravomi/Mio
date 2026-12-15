@@ -184,6 +184,7 @@ impl Iterator for StripIter {
 
 /// A single u8g2/SSD1306 8-pixel-tall horizontal page slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct MonoPage {
     /// Page index (`y0 / 8`).
     pub page: u8,
@@ -204,12 +205,12 @@ pub struct PageIter {
 }
 
 impl PageIter {
-    /// Creates a page iterator for `rect` clamped to `0..screen_height`.
+    /// Creates a page iterator for `rect` clamped to `x >= 0` and `0..screen_height`.
     pub fn new(rect: IRect, screen_height: i32) -> Self {
         let clamped = rect.intersect(IRect {
-            x0: rect.x0,
+            x0: 0,
             y0: 0,
-            x1: rect.x1,
+            x1: rect.x1.max(0),
             y1: screen_height.max(0),
         });
         if clamped.is_empty() {

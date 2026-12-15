@@ -8,6 +8,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::IRect;
+use crate::pal::PalEvent;
 use crate::pixel::{Rgb565, Xrgb8888};
 use crate::render::DisplaySink;
 
@@ -188,5 +189,89 @@ impl RawInputEvent {
             code,
             value,
         })
+    }
+}
+
+/// Stateful converter mapping raw Linux `evdev` (`EV_KEY`, `EV_ABS`, `EV_SYN`) packets into [`PalEvent`]s.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EvdevMapper {
+    abs_x: i32,
+    abs_y: i32,
+    pending_move: bool,
+}
+
+impl EvdevMapper {
+    pub const EV_SYN: u16 = 0x00;
+    pub const EV_KEY: u16 = 0x01;
+    pub const EV_ABS: u16 = 0x03;
+
+    pub const ABS_X: u16 = 0x00;
+    pub const ABS_Y: u16 = 0x01;
+    pub const ABS_MT_POSITION_X: u16 = 0x35;
+    pub const ABS_MT_POSITION_Y: u16 = 0x36;
+
+    pub const KEY_ESC: u16 = 1;
+    pub const KEY_TAB: u16 = 15;
+    pub const KEY_ENTER: u16 = 28;
+    pub const KEY_SPACE: u16 = 57;
+    pub const KEY_UP: u16 = 103;
+    pub const KEY_LEFT: u16 = 105;
+    pub const KEY_RIGHT: u16 = 106;
+    pub const KEY_DOWN: u16 = 108;
+    pub const BTN_LEFT: u16 = 0x110;
+    pub const BTN_TOUCH: u16 = 0x14a;
+
+    /// Creates a new `evdev` event mapper.
+    pub const fn new() -> Self {
+        Self {
+            abs_x: 0,
+            abs_y: 0,
+            pending_move: false,
+        }
+    }
+
+    /// Feeds one [`RawInputEvent`] and optionally emits a high-level [`PalEvent`].
+    pub fn map_event(&mut self, ev: RawInputEvent) -> Option<PalEvent> {
+        match ev.event_type {
+            Self::EV_ABS => match ev.code {
+                Self::ABS_X | Self::ABS_MT_POSITION_X => {
+                    self.abs_x = ev.value;
+                    self.pending_move = true;
+                    None
+                }
+                Self::ABS_Y | Self::ABS_MT_POSITION_Y => {
+                    self.abs_y = ev.value;
+                    self.pending_move = true;
+                    None
+                }
+                _ => None,
+            },
+            Self::EV_SYN if self.pending_move => {
+                self.pending_move = false;
+                Some(PalEvent::PointerMove {
+                    x: self.abs_x,
+                    y: self.abs_y,
+                })
+            }
+            Self::EV_KEY => match (ev.code, ev.value) {
+                (Self::BTN_TOUCH | Self::BTN_LEFT, 1) => Some(PalEvent::PointerDown {
+                    x: self.abs_x,
+                    y: self.abs_y,
+                }),
+                (Self::BTN_TOUCH | Self::BTN_LEFT, 0) => Some(PalEvent::PointerUp {
+                    x: self.abs_x,
+                    y: self.abs_y,
+                }),
+                // Press (`1`) or typematic repeat (`2`) for navigation keys:
+                (Self::KEY_DOWN | Self::KEY_TAB, 1 | 2) => Some(PalEvent::FocusNext),
+                (Self::KEY_UP, 1 | 2) => Some(PalEvent::FocusPrev),
+                (Self::KEY_LEFT, 1 | 2) => Some(PalEvent::Adjust(-1)),
+                (Self::KEY_RIGHT, 1 | 2) => Some(PalEvent::Adjust(1)),
+                (Self::KEY_ENTER | Self::KEY_SPACE, 1) => Some(PalEvent::Confirm),
+                (Self::KEY_ESC, 1) => Some(PalEvent::Quit),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
