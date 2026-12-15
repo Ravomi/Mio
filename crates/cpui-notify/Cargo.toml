@@ -1,0 +1,50 @@
+[package]
+name = "cpui-notify"
+description = "System notifications for CPUI applications: post, replace and remove them, and learn which one the user clicked."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["cpui", "notifications", "toast", "gui"]
+categories = ["gui", "os"]
+
+[dependencies]
+# `Waker`, to request a frame when the user clicks a notification.
+cpui.workspace = true
+
+# UserNotifications through the Objective-C runtime; its completion handlers are blocks.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+
+# Toasts are WinRT. The `windows` crate is in every CPUI program on Windows already, through the
+# accessibility layer, so only these features are added.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The session bus, with a queue and the streams that feed the thread making the calls. All three
+# are in every CPUI program on Linux already, through the accessibility layer, so nothing more is
+# built.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+zbus.workspace = true
+async-channel.workspace = true
+futures-lite.workspace = true
+
+[lints]
+workspace = true

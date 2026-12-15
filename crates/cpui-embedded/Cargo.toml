@@ -1,0 +1,30 @@
+[package]
+name = "cpui-embedded"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unofficial no_std zero-heap CPU immediate-mode UI, animation engine, and PAL for OLED/TFT MCUs, Linux fbdev MPUs, and desktop hosts"
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+embedded = ["dep:embedded-hal"]
+defmt = ["dep:defmt"]
+std = ["cpui-icons/std"]
+linux-fb = ["std"]
+os = ["std", "dep:winit", "dep:softbuffer"]
+
+[dependencies]
+cpui-icons.workspace = true
+libm.workspace = true
+embedded-hal = { workspace = true, optional = true }
+defmt = { workspace = true, optional = true }
+winit = { version = "0.30", optional = true }
+softbuffer = { workspace = true, optional = true }
+
+[[example]]
+name = "simulator"
+required-features = ["os"]
+
+[lints]

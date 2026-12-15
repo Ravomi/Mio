@@ -1,0 +1,17 @@
+CPUI
+Copyright 2026 Chenyme (https://github.com/chenyme) and DEEIX AI (https://deeix.com)
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+The rendering layer (crates/cpui-render) is derived from
+Winc (https://github.com/DEEIX-AI/Winc), Copyright 2026 Chenyme and DEEIX AI,
+licensed under the Apache License, Version 2.0.
+
+The license does not grant permission to use the CPUI name or logo; see
+https://github.com/DEEIX-AI/cpui/blob/main/TRADEMARKS.md.
+
+The fonts in the fonts directory, which tests draw with, are licensed under the
+SIL Open Font License, Version 1.1; the license texts are beside them:
+Inter, Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter);
+Geist Mono, Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).

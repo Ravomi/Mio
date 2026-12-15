@@ -2,7 +2,7 @@
 # Live Linux Desktop Simulator + Optional STM32C532 Hardware-in-the-Loop Hot-Reload Runner.
 #
 # Usage:
-#   ./scripts/hot_reload.sh                     # Desktop simulator + watch examples/live_ui.cfg & Rust sources
+#   ./scripts/hot_reload.sh                     # Desktop simulator + watch live_ui.cfg & Rust sources
 #   ./scripts/hot_reload.sh /dev/ttyACM0        # Also live-sync UI state to physical STM32C532 1.3" OLED!
 
 set -euo pipefail
@@ -14,7 +14,11 @@ if [[ $# -ge 1 && -e "$1" ]]; then
 fi
 
 snapshot_sources() {
-    stat -c '%Y:%n' Cargo.toml src/*.rs examples/simulator.rs 2>/dev/null | sha256sum
+    stat -c '%Y:%n' \
+        Cargo.toml \
+        crates/cpui-embedded/Cargo.toml \
+        crates/cpui-embedded/src/*.rs \
+        crates/cpui-embedded/examples/simulator.rs 2>/dev/null | sha256sum
 }
 
 LAST_HASH=""
@@ -27,13 +31,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "[hot-reload] Tip: edit examples/live_ui.cfg for 0ms instant hot-reload,"
-echo "[hot-reload]      or edit src/*.rs / examples/simulator.rs for auto-rebuild."
+echo "[hot-reload] Tip: edit crates/cpui-embedded/examples/live_ui.cfg for 0ms instant hot-reload,"
+echo "[hot-reload]      or edit crates/cpui-embedded/src/*.rs for auto-rebuild."
 
 while true; do
     CUR_HASH="$(snapshot_sources)"
     if [[ "$CUR_HASH" != "$LAST_HASH" ]]; then
-        if cargo build --release --features os --example simulator; then
+        if cargo build --release -p cpui-embedded --features os --example simulator; then
             cleanup
             ./target/release/examples/simulator "${SERIAL_ARG[@]}" &
             SIM_PID=$!

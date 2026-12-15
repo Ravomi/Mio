@@ -1,0 +1,57 @@
+[package]
+name = "cpui-desktop"
+description = "What a desktop program gets from the system, for CPUI applications: keeping to one running instance, handing a second launch's arguments to the first, shortcuts that work in any application, and a tray icon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["cpui", "tray-icon", "global-shortcut", "gui"]
+categories = ["gui", "os"]
+
+[dependencies]
+# `Waker`, to request a frame when another launch hands its arguments over.
+cpui.workspace = true
+
+# The user's id, to tell whether a directory is theirs.
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
+libc.workspace = true
+
+# The status item is an object of the Objective-C runtime, as the notifications of `cpui-notify`
+# are.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+
+# Shortcuts on Linux: the X server's key grabs, and the desktop portal on Wayland. Both are in
+# every CPUI program on Linux already.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+x11rb = { workspace = true, features = ["xkb"] }
+zbus.workspace = true
+async-channel.workspace = true
+futures-lite.workspace = true
+
+# A named pipe is the instance's name and its door, and a hidden window is the icon's. The
+# `windows` crate is in every CPUI program on Windows already, through the accessibility layer, so
+# only these features are added.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

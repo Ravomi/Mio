@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-cpui-embedded = { path = "../..", default-features = false, features = ["embedded"] }
+cpui-embedded = { path = "../../crates/cpui-embedded", default-features = false, features = ["embedded"] }
 embedded-hal = "1.0"
 
 [profile.release]

@@ -1,0 +1,25 @@
+[package]
+name = "cpui-test"
+description = "Tests for CPUI interfaces: drive an app without a window, find widgets by role and name, and compare what it draws with reference images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = true
+# The fonts in `fonts/` are under the SIL Open Font License.
+license = "Apache-2.0 AND OFL-1.1"
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["cpui", "gui", "testing", "snapshot"]
+categories = ["gui", "development-tools::testing"]
+# The tests and their reference images stay in the repository.
+exclude = ["tests/"]
+
+[dependencies]
+cpui.workspace = true
+# Reads and writes the PNG files of reference images.
+cpui-render.workspace = true
+
+[lints]
+workspace = true
