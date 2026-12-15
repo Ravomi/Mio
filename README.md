@@ -66,9 +66,9 @@ cpui-embedded = { path = "crates/cpui-embedded", default-features = false, featu
 ### 1. 中文字库与多字号抗锯齿排版
 
 - **`tools/cpui-fontconv`**（对标 `lv_font_conv`）：离线把 TTF/OTF/TTC 子集化为 `#![no_std]` 零堆 `PackedFont`，支持 `1 / 2 / 4 / 8 bpp`。
-  - `--bitmap-strike`：直接拷贝字体内嵌的手工调校 `EBDT` 1-bit 点阵（宋体自带 12/13/14/15/16/18 px），避免 12 px 矢量光栅化的断笔；`--face-index` 选 TTC 子字体，`--fallback-font` 为点阵缺失的字形（如拉丁字母）改用另一字体的矢量光栅化。
+  - `--bitmap-strike`：直接拷贝字体内嵌的手工调校 `EBDT` 1-bit 点阵（如 Fusion Pixel Font 的 `*.ms.bitmap.ttf`），避免 12 px 矢量光栅化的断笔；`--face-index` 选 TTC 子字体，`--fallback-font` 为点阵缺失的字形（如拉丁字母）改用另一字体的矢量光栅化。
 - **内置字库**（[cjk_fonts.rs](crates/cpui-embedded/src/cjk_fonts.rs)，各 344 字形：ASCII + 工作区内所有 UI 中文字符）：
-  - `FONT_CJK_12_1BPP`：宋体 12 px 内嵌点阵 + HarmonyOS Sans SC 拉丁，`5,172 B` 点阵数据，用于 128×64 单色 OLED。
+  - `FONT_CJK_12_1BPP`：[Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) 12 px 比例宽度简体中文点阵（OFL-1.1，许可证见 [font-licenses](crates/cpui-embedded/font-licenses/fusion-pixel-font/OFL.txt)），`4,252 B` 点阵数据，行高 12 px，用于 128×64 单色 OLED。
   - `FONT_CJK_15_4BPP` / `FONT_CJK_20_4BPP`：HarmonyOS Sans SC Bold 4-bpp 抗锯齿，`22,811 B` / `38,751 B`，用于彩屏与桌面。
 - **排版**：`TextFont` trait、`WrappedLineIter` / `draw_text_wrapped` 零堆中英混排自动换行，`Ui::with_font` / `set_font` / `with_scoped_font` / `text_sized` / `paragraph`。
 - **回归保护**：[cjk_glyph_coverage.rs](crates/cpui-embedded/tests/cjk_glyph_coverage.rs) 扫描 `examples/`、`tests/`、`src/` 与 `firmware/` 里所有字符串字面量，任何中文字符缺字形即失败。
@@ -77,9 +77,9 @@ cpui-embedded = { path = "crates/cpui-embedded", default-features = false, featu
 
 ```sh
 HF=~/.local/share/fonts/HarmonyOS-Sans; O=crates/cpui-embedded/src/cjk_fonts.rs
-cargo run --release -p cpui-fontconv -- --font /usr/share/fonts/winfonts/simsun.ttc --face-index 0 \
-  --size 12 --bpp 1 --bitmap-strike --fallback-font $HF/HarmonyOS_Sans_SC_Regular.ttf --threshold 0.45 \
-  --name FONT_CJK_12_1BPP --ascii --chars-file chars.txt --out $O
+# fusion-pixel-font-12px-proportional-ms.bitmap.ttf 发布包: https://github.com/TakWolf/fusion-pixel-font/releases
+cargo run --release -p cpui-fontconv -- --font fusion-pixel-12px-proportional-zh_hans.ms.bitmap.ttf \
+  --size 12 --bpp 1 --bitmap-strike --name FONT_CJK_12_1BPP --ascii --chars-file chars.txt --out $O
 cargo run --release -p cpui-fontconv -- --font $HF/HarmonyOS_Sans_SC_Bold.ttf --size 15 --bpp 4 \
   --name FONT_CJK_15_4BPP --ascii --chars-file chars.txt --out $O --append
 cargo run --release -p cpui-fontconv -- --font $HF/HarmonyOS_Sans_SC_Bold.ttf --size 20 --bpp 4 \
@@ -122,21 +122,21 @@ cargo run --locked --release -p cpui-embedded --features os --example simulator 
 固件位于 `firmware/stm32c532-oled`（搭载 `主页` / `控制` / `树形` / `表盘` 4 大动画标签页，默认中文界面（`FONT_CJK_12_1BPP`），串口 `z` 或屏幕 `[EN]` / `[中文]` 按钮实时切换中英文；矢量图标、240° 弹簧仪表盘、折叠抽屉、平滑滚动列表、弹簧 Toast 与模态弹窗）。串口 `p` 输出 2×2 字符镜像，`P` 输出无损显存页（每页 128 字节十六进制），可在主机端还原为精确 PNG：
 
 - **接线说明**：律动小板 `H2`（`BOOT-PH2`）经板载 `C11 (0.47μF) + Q1` 耦合至 `NRST`，不可接 `SCL`；使用 `GND -> GND`、`VCC -> 3V3`、`SDA -> PB2`、**`SCL -> PA7`**、`UP -> PB10`、`DN -> PB1`、`OK -> PB0`。
-- **资源占用**：RAM 页缓冲 **128 B**（栈），静态 `.data + .bss` 仅 **4 B / 64 KB**（**0 Heap**）；开启 `-O3` + LTO 的全套组件库 + 矢量图标 + 12 px 中文字库固件 Flash 为 **112.5 KB（115,164 B）/ 256 KB**。
+- **资源占用**：RAM 页缓冲 **128 B**（栈），静态 `.data + .bss` 仅 **4 B / 64 KB**（**0 Heap**）；开启 `-O3` + LTO 的全套组件库 + 矢量图标 + 12 px 中文字库固件 Flash 为 **111.6 KB（114,244 B）/ 256 KB**。
 - **板级端到端实测极限吞吐帧率**（中文界面，CPU 渲染 + I2C 总线写入显存至最后一字节 ACK 完成，串口 `b` 触发）：
 
 | I2C 速率档位 | 整屏含图标与多组件重绘 (`1,024 B`, 8 页) | 局部状态栏刷新 | 单页对齐进度条 `±1 px` 增量 (`1 B`) | 动画收口后静止帧 (`0 B`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **400 kHz 标准 Fast-Mode** | **25 FPS** (`38.9 ms`) | **77 FPS** | **2,934 FPS** (`340 μs`) | 0 总线传输 |
-| **Max Zero-NACK Turbo (`half=100ns`)** | **62 FPS** (`15.9 ms`) | **160 FPS** | **6,286 FPS** (`159 μs`) | 0 总线传输 |
+| **400 kHz 标准 Fast-Mode** | **25 FPS** (`38.8 ms`) | **78 FPS** | **2,933 FPS** (`340 μs`) | 0 总线传输 |
+| **Max Zero-NACK Turbo (`half=100ns`)** | **63 FPS** (`15.7 ms`) | **161 FPS** | **6,285 FPS** (`159 μs`) | 0 总线传输 |
 
-*(注：`6,286 FPS` / `159 μs` 为单页对齐 + 跨页裁剪剔除下的 CPU 渲染与 I2C 显存写入端到端吞吐速率，100 Hz 局部动画约占 1.6% MCU 算力；OLED 玻璃面板物理扫描刷新率在 `0xF0` 晶振档位下约为 180–220 Hz。中文界面每帧要光栅化的字形比英文 5×7 更多；上一版纯英文固件（`8e56e07`）在 Turbo 档实测为整屏 71 FPS / 状态栏 284 FPS / 进度条 6,519 FPS。)*
+*(注：`6,285 FPS` / `159 μs` 为单页对齐 + 跨页裁剪剔除下的 CPU 渲染与 I2C 显存写入端到端吞吐速率，100 Hz 局部动画约占 1.6% MCU 算力；OLED 玻璃面板物理扫描刷新率在 `0xF0` 晶振档位下约为 180–220 Hz。中文界面每帧要光栅化的字形比英文 5×7 更多；上一版纯英文固件（`8e56e07`）在 Turbo 档实测为整屏 71 FPS / 状态栏 284 FPS / 进度条 6,519 FPS。)*
 
 ### 2. RISC-V32（`riscv32imc-unknown-none-elf`，ESP32-C3 / CH32 同架构）QEMU 裸机实测
 
 固件位于 `firmware/riscv32-qemu`，同时运行 `St7789`（284×240 RGB565，**2,272 B** 栈缓冲）、`Ssd1306I2c`（128×64 SH1106，**128 B** 栈缓冲）、`Animator` 过渡收口校验、`cpui-icons` 矢量图标，以及 12/15/20 px 中文字库 + `ChromArt2dSim` + `St7789Dma` 乒乓 DMA 流水线：
 
-- **链接后 `.elf` 体积（`-Oz` + LTO）**：`.text` = **56,484 B**，`.rodata` = **84,904 B**（含三套中文字库），`.data` = **0 B**，`.bss` = **0 B**，**0 Heap**。`memory.x` 按 ESP32-C3 / CH32V 类芯片划分 1 MB FLASH 与 128 KB SRAM。
+- **链接后 `.elf` 体积（`-Oz` + LTO）**：`.text` = **56,484 B**，`.rodata` = **85,584 B**（含三套中文字库），`.data` = **0 B**，`.bss` = **0 B**，**0 Heap**。`memory.x` 按 ESP32-C3 / CH32V 类芯片划分 1 MB FLASH 与 128 KB SRAM。
 - **`qemu-system-riscv32` 裸机运行校验**：ST7789 整屏 `136,320 B`（60 strips）、`±1 px` 增量 **`64 B`**（1 flush）、动画收口后静止帧 **`0 B`**；中文页面经 `render_strips_accelerated_dma` 输出 60 条带、其中 59 条与 DMA 传输重叠，`ChromArt2dSim` 卸载 130 次填充 + 109 次 A4/A8 字形混合。
 
 ```sh

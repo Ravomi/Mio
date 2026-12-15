@@ -274,8 +274,8 @@ pub struct PackedGlyph {
 
 /// `#![no_std]` zero-heap `1 / 2 / 4 / 8 bpp` anti-aliased proportional & CJK subset font.
 ///
-/// Generated offline by `tools/cpui-fontconv` from any `.ttf` / `.otf` font (such as SimSun,
-/// HarmonyOS Sans SC, or Noto Sans CJK) and stored purely in Flash `.rodata` (`0` RAM / `0` Heap).
+/// Generated offline by `tools/cpui-fontconv` from any `.ttf` / `.otf` font (such as Fusion Pixel
+/// Font, HarmonyOS Sans SC, or Noto Sans CJK) and stored purely in Flash `.rodata` (`0` RAM / `0` Heap).
 #[derive(Debug, Clone, Copy)]
 pub struct PackedFont {
     /// Line height in physical pixels.

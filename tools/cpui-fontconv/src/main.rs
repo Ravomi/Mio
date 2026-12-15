@@ -9,11 +9,11 @@
 //!     --out my_font.rs
 //!
 //! Pixel-perfect small CJK on 1-bit OLEDs: `--bitmap-strike` copies the font's hand-hinted
-//! embedded `EBDT` 1-bit strikes (e.g. SimSun ships 12/13/14/15/16/18 px) instead of rasterizing
+//! embedded `EBDT` 1-bit strikes (e.g. Fusion Pixel Font's `*.ms.bitmap.ttf`) instead of rasterizing
 //! outlines, which lose strokes at 12 px. `--size` is then the strike's pixels-per-em:
-//!   cargo run -p cpui-fontconv -- --font /usr/share/fonts/winfonts/simsun.ttc --face-index 0 \
+//!   cargo run -p cpui-fontconv -- --font fusion-pixel-12px-proportional-zh_hans.ms.bitmap.ttf \
 //!     --size 12 --bpp 1 --bitmap-strike --name FONT_CJK_12_1BPP --ascii --chars-file chars.txt
-//! Glyphs the strike lacks (SimSun has none for Latin) come from `--fallback-font` outlines.
+//! Glyphs the strike lacks come from `--fallback-font` outlines; `--face-index` selects a TTC face.
 
 use std::collections::BTreeSet;
 use std::env;
@@ -141,9 +141,25 @@ fn convert_one(spec: &Spec, emit_header: bool) -> Result<String, String> {
         PxScale::from(spec.px_size)
     };
     let scaled = font.as_scaled(scale);
-    let ascent = scaled.ascent().ceil().max(1.0) as i32;
-    let descent = scaled.descent().floor().min(0.0) as i32;
-    let line_height = (ascent - descent).max(spec.px_size.ceil() as i32).clamp(1, 255) as u8;
+    let mut ascent = scaled.ascent().ceil().max(1.0) as i32;
+    let mut descent = scaled.descent().floor().min(0.0) as i32;
+    if spec.bitmap_strike {
+        // Pixel fonts often declare generous vertical metrics (blank rows above the ink); size the
+        // line to the strike bitmaps' real ink extents so 12px text fits 12-13px OLED rows.
+        let extents = charset.iter().filter_map(|&ch| {
+            let gid = ttf_parser::GlyphId(scaled.glyph_id(ch).0);
+            let img = face.glyph_raster_image(gid, ppem)?;
+            (img.pixels_per_em == ppem && img.height > 0)
+                .then(|| (img.y as i32 + img.height as i32, img.y as i32))
+        });
+        let (top, bottom) = extents.fold((i32::MIN, i32::MAX), |(t, b), (gt, gb)| (t.max(gt), b.min(gb)));
+        if top > bottom {
+            ascent = top.max(1);
+            descent = bottom.min(0);
+        }
+    }
+    let min_line = if spec.bitmap_strike { 1 } else { spec.px_size.ceil() as i32 };
+    let line_height = (ascent - descent).max(min_line).clamp(1, 255) as u8;
     let ascent_u8 = ascent.clamp(1, 255) as u8;
 
     let mut glyph_entries = Vec::with_capacity(charset.len());

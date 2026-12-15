@@ -714,8 +714,8 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
                 });
 
                 // Row 2 (`y = 27..39` in zh = 12px): Gliding Segmented + Bench + [中/EN] or [NXT]!
-                // EN mode needs 13px so the 12px-strike `中文` toggle label is not clipped.
-                let seg_h = if zh { 12 } else { 13 };
+                // EN mode needs 14px so the 12px `中文` toggle label clears the 1px button border.
+                let seg_h = if zh { 12 } else { 14 };
                 ui.row(Style::row().gap(1).h(seg_h), |ui| {
                     let seg_labels: [&str; 3] = if zh {
                         ["自动", "极速", "通知"]
