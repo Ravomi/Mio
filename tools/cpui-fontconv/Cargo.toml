@@ -8,5 +8,6 @@ description = "Offline TTF/OTF to #![no_std] 1/2/4/8-bpp CJK & multi-size Packed
 
 [dependencies]
 ab_glyph.workspace = true
+ttf-parser = "0.25"
 
 [lints]

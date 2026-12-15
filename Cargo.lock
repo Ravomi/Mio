@@ -626,6 +626,7 @@ name = "cpui-fontconv"
 version = "0.3.0"
 dependencies = [
  "ab_glyph",
+ "ttf-parser",
 ]
 
 [[package]]
