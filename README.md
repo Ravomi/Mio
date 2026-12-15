@@ -27,7 +27,7 @@
 
 | Feature | 作用与适用端 | 第三方依赖 |
 | :--- | :--- | :--- |
-| *(无 / 默认)* | `#![no_std]` 零堆核心（几何、脏矩形、条带/分页/裁剪表面、5×7 字库、`FixedText`、PAL、`Motion`/`Animator`、`cpui-icons` 光栅化、27 种 CPUI 组件） | `cpui-icons`, `libm` |
+| *(无 / 默认)* | `#![no_std]` 零堆核心（几何、脏矩形、条带/分页/裁剪表面、5×7 字库与 `PackedFont` 1/2/4/8-bpp 中文字库、`HwAccel2d` / DMA 乒乓流水线、`FixedText`、PAL、`Motion`/`Animator`、`cpui-icons` 光栅化、27 种 CPUI 组件） | `cpui-icons`, `libm` |
 | `embedded` | `embedded-hal` 1.0 硬件驱动（`St7789` SPI、`Ssd1306I2c`/`Ssd1306Spi` 含 SH1106/CH1116、`BitBangI2c`、`GpioKeypad`） | `embedded-hal` |
 | `defmt` | 为核心几何、像素、帧统计与错误枚举派生 `defmt::Format` 裸机日志 | `defmt` |
 | `std` | 为自定义错误枚举补充 `std::error::Error` 并启用 `cpui-icons/std` SVG 导出 | 无 |
@@ -61,6 +61,47 @@ cpui-embedded = { path = "crates/cpui-embedded", default-features = false, featu
 - **带过渡动画的表单与导航**：`button` / `button_variant`、`toggle`、`switch`（滑块平滑滑动+色彩渐变）、`checkbox`（勾选框中心缩放生长）、`radio`（圆点缩放）、`slider`（滑块缓动）、`number_input`、`select`（`< 选项 >` 切换微滑入）、`tabs`（底部指示条跨标签平滑滑动）、`segmented`（胶囊滑块平滑滑动+逐字符反色对比度）、`pagination`（页码滑块平滑滑动）、`steps`。
 - **折叠抽屉、树、仪表与浮层**：`collapsible`（旋转箭头 `0° -> 90°` + `ClippedCanvas` 高度平滑展开并推开下方兄弟节点）、`accordion_item`（手风琴联动收展）、`tree_item`（层级缩进+文件夹开合图标）、`progress` / `bar` / `bar_framed`、`spinner`、`gauge`（240° 圆弧回弹指针仪表盘）、`list`（像素级平滑滚动 + 滚动条滑块）、`table`（自动列宽字符裁剪）、`canvas_area`、`toast`（底部弹簧滑入通知浮层）、`dialog`（居中模态确认弹窗）。
 
+## 中文字库、硬件 2D 加速与可视化设计器（对标 LVGL）
+
+### 1. 中文字库与多字号抗锯齿排版
+
+- **`tools/cpui-fontconv`**（对标 `lv_font_conv`）：离线把 TTF/OTF/TTC 子集化为 `#![no_std]` 零堆 `PackedFont`，支持 `1 / 2 / 4 / 8 bpp`。
+  - `--bitmap-strike`：直接拷贝字体内嵌的手工调校 `EBDT` 1-bit 点阵（宋体自带 12/13/14/15/16/18 px），避免 12 px 矢量光栅化的断笔；`--face-index` 选 TTC 子字体，`--fallback-font` 为点阵缺失的字形（如拉丁字母）改用另一字体的矢量光栅化。
+- **内置字库**（[cjk_fonts.rs](crates/cpui-embedded/src/cjk_fonts.rs)，各 344 字形：ASCII + 工作区内所有 UI 中文字符）：
+  - `FONT_CJK_12_1BPP`：宋体 12 px 内嵌点阵 + HarmonyOS Sans SC 拉丁，`5,172 B` 点阵数据，用于 128×64 单色 OLED。
+  - `FONT_CJK_15_4BPP` / `FONT_CJK_20_4BPP`：HarmonyOS Sans SC Bold 4-bpp 抗锯齿，`22,811 B` / `38,751 B`，用于彩屏与桌面。
+- **排版**：`TextFont` trait、`WrappedLineIter` / `draw_text_wrapped` 零堆中英混排自动换行，`Ui::with_font` / `set_font` / `with_scoped_font` / `text_sized` / `paragraph`。
+- **回归保护**：[cjk_glyph_coverage.rs](crates/cpui-embedded/tests/cjk_glyph_coverage.rs) 扫描 `examples/`、`tests/`、`src/` 与 `firmware/` 里所有字符串字面量，任何中文字符缺字形即失败。
+
+重新生成字库（`chars.txt` 为需要的中文字符集）：
+
+```sh
+HF=~/.local/share/fonts/HarmonyOS-Sans; O=crates/cpui-embedded/src/cjk_fonts.rs
+cargo run --release -p cpui-fontconv -- --font /usr/share/fonts/winfonts/simsun.ttc --face-index 0 \
+  --size 12 --bpp 1 --bitmap-strike --fallback-font $HF/HarmonyOS_Sans_SC_Regular.ttf --threshold 0.45 \
+  --name FONT_CJK_12_1BPP --ascii --chars-file chars.txt --out $O
+cargo run --release -p cpui-fontconv -- --font $HF/HarmonyOS_Sans_SC_Bold.ttf --size 15 --bpp 4 \
+  --name FONT_CJK_15_4BPP --ascii --chars-file chars.txt --out $O --append
+cargo run --release -p cpui-fontconv -- --font $HF/HarmonyOS_Sans_SC_Bold.ttf --size 20 --bpp 4 \
+  --name FONT_CJK_20_4BPP --ascii --chars-file chars.txt --out $O --append
+```
+
+### 2. 硬件 2D 加速与 DMA 双缓冲流水线
+
+- **`HwAccel2d`** trait + `AcceleratedStripBuffer`：矩形填充、块拷贝与 A4/A8 字形混合可卸载到 2D 硬件（STM32 DMA2D / NXP PXP / ESP32 PPA 等），不支持的操作自动回落 CPU。`ChromArt2dSim` 为 DMA2D `R2M` / `M2M` / `M2M_BLEND` 的纯软件参考模型，测试中与 CPU 路径逐像素一致。
+- **`AsyncDisplaySink`** + `render_strips_dma_ping_pong` / `render_strips_accelerated_dma`：两块条带缓冲乒乓交替，DMA 发送上一条带时 CPU 渲染下一条带。
+- **`St7789Dma`** + `AsyncSpiDma`：非阻塞 SPI DMA 的 ST7789 驱动。
+
+> 当前仓库只有 `ChromArt2dSim` 软件模型与 QEMU / 测试中的 mock DMA，尚未在带 DMA2D 的实体芯片上实测（STM32C532 无 DMA2D，当前 OLED 为 I2C）。
+
+### 3. 可视化拖拽设计器
+
+```sh
+cargo run --release -p cpui-embedded --features os --example designer
+```
+
+[designer.rs](crates/cpui-embedded/examples/designer.rs)（对标 SquareLine Studio / GUI Guider）：左侧组件库点击添加；中间画布可切换 128×64 OLED（3 倍像素放大）/ 284×240 ST7789 / 480×320，支持鼠标拖拽、右下角缩放、网格对齐与实时交互预览；右侧属性面板。`[导出源码]` 生成 `#![no_std]` 零堆 Rust 模块（仅导入实际用到的符号），默认写入 `examples/generated_ui.rs`，可用 `--export <路径>` 指定。[designer_codegen.rs](crates/cpui-embedded/tests/designer_codegen.rs) 以 `#[deny(warnings)]` 编译导出样例并校验渲染与按钮交互。
+
 ## 桌面 Linux 实时仿真、热更新与真机联调
 
 ```sh
@@ -78,35 +119,41 @@ cargo run --locked --release -p cpui-embedded --features os --example simulator 
 
 ### 1. 波特律动 STM32C532CCT6（Cortex-M33 @ 144 MHz + ICACHE）+ 1.3 寸 OLED（CH1116/SH1106 `0x3D`）
 
-固件位于 `firmware/stm32c532-oled`（搭载 `DASH` / `CTRL` / `TREE` / `DIAL` 4 大动画标签页、矢量图标、240° 弹簧仪表盘、折叠抽屉、平滑滚动列表、弹簧 Toast 与模态弹窗）：
+固件位于 `firmware/stm32c532-oled`（搭载 `主页` / `控制` / `树形` / `表盘` 4 大动画标签页，默认中文界面（`FONT_CJK_12_1BPP`），串口 `z` 或屏幕 `[EN]` / `[中文]` 按钮实时切换中英文；矢量图标、240° 弹簧仪表盘、折叠抽屉、平滑滚动列表、弹簧 Toast 与模态弹窗）。串口 `p` 输出 2×2 字符镜像，`P` 输出无损显存页（每页 128 字节十六进制），可在主机端还原为精确 PNG：
 
 - **接线说明**：律动小板 `H2`（`BOOT-PH2`）经板载 `C11 (0.47μF) + Q1` 耦合至 `NRST`，不可接 `SCL`；使用 `GND -> GND`、`VCC -> 3V3`、`SDA -> PB2`、**`SCL -> PA7`**、`UP -> PB10`、`DN -> PB1`、`OK -> PB0`。
-- **资源占用**：RAM 页缓冲 **128 B**（栈），静态 `.data + .bss` 仅 **4 B / 64 KB**（**0 Heap**）；开启 `-O3` + LTO 全套 4 页动画组件库+矢量图标固件 Flash 为 **93.36 KB（95,600 B）/ 256 KB**。
-- **板级端到端实测极限吞吐帧率**（CPU 渲染 + I2C 总线写入显存至最后一字节 ACK 完成）：
+- **资源占用**：RAM 页缓冲 **128 B**（栈），静态 `.data + .bss` 仅 **4 B / 64 KB**（**0 Heap**）；开启 `-O3` + LTO 的全套组件库 + 矢量图标 + 12 px 中文字库固件 Flash 为 **112.5 KB（115,164 B）/ 256 KB**。
+- **板级端到端实测极限吞吐帧率**（中文界面，CPU 渲染 + I2C 总线写入显存至最后一字节 ACK 完成，串口 `b` 触发）：
 
 | I2C 速率档位 | 整屏含图标与多组件重绘 (`1,024 B`, 8 页) | 局部状态栏刷新 | 单页对齐进度条 `±1 px` 增量 (`1 B`) | 动画收口后静止帧 (`0 B`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **400 kHz 标准 Fast-Mode** | **27 FPS** (`37.0 ms`) | **126 FPS** | **2,984 FPS** (`335 μs`) | 0 总线传输 |
-| **Max Zero-NACK Turbo (`half=100ns`)** | **71 FPS** (`13.99 ms`) | **284 FPS** | **6,519 FPS** (`153 μs`) | 0 总线传输 |
+| **400 kHz 标准 Fast-Mode** | **25 FPS** (`38.9 ms`) | **77 FPS** | **2,934 FPS** (`340 μs`) | 0 总线传输 |
+| **Max Zero-NACK Turbo (`half=100ns`)** | **62 FPS** (`15.9 ms`) | **160 FPS** | **6,286 FPS** (`159 μs`) | 0 总线传输 |
 
-*(注：`6,519 FPS` / `153 μs` 为单页对齐 + 跨页裁剪剔除下的 CPU 渲染与 I2C 显存写入端到端吞吐速率，意味着 100 Hz 局部动画仅占用约 1.5% MCU 算力；OLED 玻璃面板物理扫描刷新率在 `0xF0` 晶振档位下约为 180–220 Hz。)*
+*(注：`6,286 FPS` / `159 μs` 为单页对齐 + 跨页裁剪剔除下的 CPU 渲染与 I2C 显存写入端到端吞吐速率，100 Hz 局部动画约占 1.6% MCU 算力；OLED 玻璃面板物理扫描刷新率在 `0xF0` 晶振档位下约为 180–220 Hz。中文界面每帧要光栅化的字形比英文 5×7 更多；上一版纯英文固件（`8e56e07`）在 Turbo 档实测为整屏 71 FPS / 状态栏 284 FPS / 进度条 6,519 FPS。)*
 
 ### 2. RISC-V32（`riscv32imc-unknown-none-elf`，ESP32-C3 / CH32 同架构）QEMU 裸机实测
 
-固件位于 `firmware/riscv32-qemu`，同时运行 `St7789`（284×240 RGB565，**2,272 B** 栈缓冲）、`Ssd1306I2c`（128×64 SH1106，**128 B** 栈缓冲）、`Animator` 过渡收口校验与 `cpui-icons` 矢量图标：
+固件位于 `firmware/riscv32-qemu`，同时运行 `St7789`（284×240 RGB565，**2,272 B** 栈缓冲）、`Ssd1306I2c`（128×64 SH1106，**128 B** 栈缓冲）、`Animator` 过渡收口校验、`cpui-icons` 矢量图标，以及 12/15/20 px 中文字库 + `ChromArt2dSim` + `St7789Dma` 乒乓 DMA 流水线：
 
-- **链接后 `.elf` 体积（`-Oz` + LTO）**：`.text + .rodata` = **50,310 B（49.13 KB）**，`.data` = **0 B**，`.bss` = **0 B**，**0 Heap**。
-- **`qemu-system-riscv32` 裸机运行校验**：ST7789 整屏 `136,320 B`（60 strips）、`±1 px` 增量 **`64 B`**（1 flush）、动画收口后静止帧 **`0 B`**。
+- **链接后 `.elf` 体积（`-Oz` + LTO）**：`.text` = **56,484 B**，`.rodata` = **84,904 B**（含三套中文字库），`.data` = **0 B**，`.bss` = **0 B**，**0 Heap**。`memory.x` 按 ESP32-C3 / CH32V 类芯片划分 1 MB FLASH 与 128 KB SRAM。
+- **`qemu-system-riscv32` 裸机运行校验**：ST7789 整屏 `136,320 B`（60 strips）、`±1 px` 增量 **`64 B`**（1 flush）、动画收口后静止帧 **`0 B`**；中文页面经 `render_strips_accelerated_dma` 输出 60 条带、其中 59 条与 DMA 传输重叠，`ChromArt2dSim` 卸载 130 次填充 + 109 次 A4/A8 字形混合。
+
+```sh
+(cd firmware/riscv32-qemu && cargo build --release)
+qemu-system-riscv32 -machine virt -bios none -display none -monitor none -serial stdio \
+  -kernel firmware/riscv32-qemu/target/riscv32imc-unknown-none-elf/release/cpui-riscv32-qemu
+```
 
 ## 构建与全量测试命令
 
 ```sh
-# 单元测试、集成测试与文档测试（cpui-embedded + cpui-icons 共 49 项测试）
+# 单元测试、集成测试与文档测试（cpui-embedded 35 项 + cpui-icons 20 项）
 cargo test --locked -p cpui-embedded --all-features
 cargo test --locked -p cpui-icons --all-features
 
 # Clippy 严格零警告检查
-cargo clippy --locked -p cpui-embedded --all-targets --all-features -- -D warnings
+cargo clippy --locked -p cpui-embedded -p cpui-fontconv --all-targets --all-features -- -D warnings
 
 # 跨架构交叉编译（Cortex-M3 / Cortex-M33 / RISC-V32 / ARM64 Linux musl）
 cargo check --locked -p cpui-embedded --features "embedded,defmt" --target thumbv7m-none-eabi
