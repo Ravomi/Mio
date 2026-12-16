@@ -1,13 +1,16 @@
-# cpui-embedded
+# Mio
 
-自维护的 [CPUI](https://cpui.io/zh-cn/)（`v0.3.0`, Apache-2.0）**嵌入式与跨端融合 Cargo Workspace**（“嵌入式 Qt 前端”）：仓库内同时融合上游 `cpui`、`cpui-render`、`cpui-icons`、`cpui-desktop`、`cpui-notify`、`cpui-test` 与专为裸机 MCU / Linux MPU 打造的 `#![no_std]` **零堆分配（0 Heap）** 引擎 `crates/cpui-embedded`。
+源自 [CPUI](https://cpui.io/zh-cn/)（`v0.3.0`, Apache-2.0）的独立嵌入式图形引擎。核心位于 `crates/mio-embedded`，为裸机 MCU 和 Linux MPU 提供 `#![no_std]`、零堆分配的渲染路径。工作区保留桌面 CPUI 源码供参考，不要求 API 跟随上游，也不依赖 RavomIO。
+
+- 无 FPU 设备可使用 `motion::FixedTransition` 和 `FixedEasing`，将每帧采样的 Q16 进度传给 `Color::lerp_q16`。
+- 中文页面可用 `frame::Frame::<N, B>::record` 布局一次，再逐条带 `replay`。N 是命令数，B 是掩码字节预算；容量不足会返回错误。内存紧张时可继续使用即时绘制。见 [RV32 实测](docs/G5-rv32.md)。
 
 核心层零平台 `#[cfg]`，面向**纯 CPU 分页/条带直绘 + 零堆动画引擎 + 脏矩形局部刷新**，同一套即时模式（Immediate-Mode）组件与动画代码同时覆盖：
 
 - **u8g2 级极小单色屏 MCU**（`Mono1` 1-bit 垂直字节分页缓冲，`PageIter` + `MonoPageBuffer`，128×64 SSD1306 / SH1106 / CH1116 OLED 仅需 **128 B 栈缓冲**，支持 `thumbv7m-none-eabi` / `thumbv8m.main-none-eabi` / `riscv32imc-unknown-none-elf`）
 - **彩屏 SPI TFT MCU**（`Rgb565` 条带缓冲，`StripIter` + `StripBuffer<Rgb565>`，284×240 ST7789 4 行单缓冲仅需 **2,272 B 栈缓冲**）
 - **Linux MPU**（`feature = "linux-fb"`：零第三方依赖的 `/dev/fb0` 脏区直写 + `evdev` 触摸/按键解码 `EvdevMapper`，免 X11/Wayland，支持树莓派等 `aarch64-unknown-linux-musl`）
-- **桌面 OS 实时仿真宿主**（`feature = "os"`：`winit` + `softbuffer` 原生窗口 `OsPal`，支持三端分辨率一键热切换、`D` 键脏矩形线框透视、`crates/cpui-embedded/examples/live_ui.cfg` 零重编译热更新，以及 `--sync-serial /dev/ttyACM0` 与真实开发板联机实时同步）
+- **桌面 OS 实时仿真宿主**（`feature = "os"`：`winit` + `softbuffer` 原生窗口 `OsPal`，支持三端分辨率一键热切换、`D` 键脏矩形线框透视、`crates/mio-embedded/examples/live_ui.cfg` 零重编译热更新，以及 `--sync-serial /dev/ttyACM0` 与真实开发板联机实时同步）
 
 > **开源协议与商标声明**：本项目基于 Apache-2.0 协议开源（见 `LICENSE`、`NOTICE`、`TRADEMARKS.md`）。Apache-2.0 不授予 `CPUI` 名称或 Logo 的商标许可，公开发布至 crates.io 前请使用独立包名。
 
@@ -15,15 +18,34 @@
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `crates/cpui-embedded` | `#![no_std]` 零堆核心引擎：几何、脏矩形、条带/分页/裁剪表面、零堆动画器 `Animator`、`cpui-icons` 矢量光栅化、27 种嵌入式动画 UI 组件、PAL 与驱动 |
+| `crates/mio-embedded` | `#![no_std]` 零堆核心引擎：几何、脏矩形、条带/分页/裁剪表面、零堆动画器 `Animator`、`cpui-icons` 矢量光栅化、27 种嵌入式动画 UI 组件、PAL 与驱动 |
 | `crates/cpui-icons` | `#![no_std]` 零依赖 298 个 CPUI 矢量图标库（已做每图标独立静态切片改造，MCU 端 `--gc-sections` + LTO 自动剔除未引用图标，立省 ~55 KB Flash） |
 | `crates/cpui` / `crates/cpui-render` | 上游 CPUI `v0.3.0` 桌面框架与渲染层源码（同 Workspace 内可直接参考与维护） |
 | `crates/cpui-desktop` / `cpui-notify` / `cpui-test` | 上游系统托盘、通知与无头测试套件 |
+| `tools/mio-ui` | 独立主机 CLI（`mio-ui`）：交互式界面向导、字形子集与静态缓冲预算检查（`check`）、无窗口像素与业务回归回放（`replay`）及本地桌面预览（`preview`） |
+| `tools/cpui-fontconv` | 离线 TTF/OTF/TTC 转 `#![no_std]` `PackedFont` 字库工具 |
 | `firmware/stm32c532-oled` | 波特律动 STM32C532CCT6（144 MHz Cortex-M33）+ 1.3" SH1106 I2C OLED 4 标签页全套动画组件真机固件 |
 | `firmware/riscv32-qemu` | `riscv32imc-unknown-none-elf` 裸机 ST7789 + SH1106 + `Animator` + `cpui-icons` QEMU 自动化回归固件 |
 | `docs/` | 完整中英文 CPUI 设计、布局、主题与组件文档（`docs/zh-CN/`） |
 
-## Cargo Features 设计（`crates/cpui-embedded`，纯加法语义）
+## 快速体验：独立 CLI（`mio-ui`）
+
+无需连接开发板或相邻仓库，即可在任意空目录创建自包含 UI 工程、检查中文字形覆盖与静态缓冲预算，并在无窗口环境执行固定输入回放：
+
+```sh
+cargo build --locked -p mio-ui
+MIO_UI="$PWD/target/debug/mio-ui"
+
+cd "$(mktemp -d)"
+"$MIO_UI" new                                                 # 交互终端：逐步选择目录、模板与显示档位
+"$MIO_UI" new panel --template dashboard --display rgb565     # 参数/CI 模式：直接生成自包含工程
+cd panel
+"$MIO_UI" check --json           # 静态检查内置字形覆盖、许可清单与条带/分页缓冲预算
+"$MIO_UI" replay dashboard       # 无窗口运行 6 帧控制面板业务与像素基线回归（不覆写 tests/baseline.toml）
+"$MIO_UI" preview                # 在桌面图形会话中启动实时预览窗口
+```
+
+## Cargo Features 设计（`crates/mio-embedded`，纯加法语义）
 
 | Feature | 作用与适用端 | 第三方依赖 |
 | :--- | :--- | :--- |
@@ -38,13 +60,13 @@
 
 ```toml
 # 裸机端（STM32 / ESP32-C3 / CH32）
-cpui-embedded = { path = "crates/cpui-embedded", default-features = false, features = ["embedded"] }
+mio-embedded = { path = "crates/mio-embedded", default-features = false, features = ["embedded"] }
 
 # Linux MPU（树莓派 /dev/fb0）
-cpui-embedded = { path = "crates/cpui-embedded", default-features = false, features = ["linux-fb"] }
+mio-embedded = { path = "crates/mio-embedded", default-features = false, features = ["linux-fb"] }
 
 # 桌面开发仿真宿主
-cpui-embedded = { path = "crates/cpui-embedded", default-features = false, features = ["os"] }
+mio-embedded = { path = "crates/mio-embedded", default-features = false, features = ["os"] }
 ```
 
 ## `#![no_std]` 零堆动画引擎与 27 种嵌入式 CPUI 组件
@@ -67,16 +89,16 @@ cpui-embedded = { path = "crates/cpui-embedded", default-features = false, featu
 
 - **`tools/cpui-fontconv`**（对标 `lv_font_conv`）：离线把 TTF/OTF/TTC 子集化为 `#![no_std]` 零堆 `PackedFont`，支持 `1 / 2 / 4 / 8 bpp`。
   - `--bitmap-strike`：直接拷贝字体内嵌的手工调校 `EBDT` 1-bit 点阵（如 Fusion Pixel Font 的 `*.ms.bitmap.ttf`），避免 12 px 矢量光栅化的断笔；`--face-index` 选 TTC 子字体，`--fallback-font` 为点阵缺失的字形（如拉丁字母）改用另一字体的矢量光栅化。
-- **内置字库**（[cjk_fonts.rs](crates/cpui-embedded/src/cjk_fonts.rs)，各 344 字形：ASCII + 工作区内所有 UI 中文字符）：
-  - `FONT_CJK_12_1BPP`：[Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) 12 px 比例宽度简体中文点阵（OFL-1.1，许可证见 [font-licenses](crates/cpui-embedded/font-licenses/fusion-pixel-font/OFL.txt)），`4,252 B` 点阵数据，行高 12 px，用于 128×64 单色 OLED。
+- **内置字库**（[cjk_fonts.rs](crates/mio-embedded/src/cjk_fonts.rs)，各 344 字形：ASCII + 工作区内所有 UI 中文字符）：
+  - `FONT_CJK_12_1BPP`：[Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) 12 px 比例宽度简体中文点阵（OFL-1.1，许可证见 [font-licenses](crates/mio-embedded/font-licenses/fusion-pixel-font/OFL.txt)），`4,252 B` 点阵数据，行高 12 px，用于 128×64 单色 OLED。
   - `FONT_CJK_15_4BPP` / `FONT_CJK_20_4BPP`：HarmonyOS Sans SC Bold 4-bpp 抗锯齿，`22,811 B` / `38,751 B`，用于彩屏与桌面。
 - **排版**：`TextFont` trait、`WrappedLineIter` / `draw_text_wrapped` 零堆中英混排自动换行，`Ui::with_font` / `set_font` / `with_scoped_font` / `text_sized` / `paragraph`。
-- **回归保护**：[cjk_glyph_coverage.rs](crates/cpui-embedded/tests/cjk_glyph_coverage.rs) 扫描 `examples/`、`tests/`、`src/` 与 `firmware/` 里所有字符串字面量，任何中文字符缺字形即失败。
+- **回归保护**：[cjk_glyph_coverage.rs](crates/mio-embedded/tests/cjk_glyph_coverage.rs) 扫描 `examples/`、`tests/`、`src/` 与 `firmware/` 里所有字符串字面量，任何中文字符缺字形即失败。
 
 重新生成字库（`chars.txt` 为需要的中文字符集）：
 
 ```sh
-HF=~/.local/share/fonts/HarmonyOS-Sans; O=crates/cpui-embedded/src/cjk_fonts.rs
+HF=~/.local/share/fonts/HarmonyOS-Sans; O=crates/mio-embedded/src/cjk_fonts.rs
 # fusion-pixel-font-12px-proportional-ms.bitmap.ttf 发布包: https://github.com/TakWolf/fusion-pixel-font/releases
 cargo run --release -p cpui-fontconv -- --font fusion-pixel-12px-proportional-zh_hans.ms.bitmap.ttf \
   --size 12 --bpp 1 --bitmap-strike --name FONT_CJK_12_1BPP --ascii --chars-file chars.txt --out $O
@@ -97,19 +119,19 @@ cargo run --release -p cpui-fontconv -- --font $HF/HarmonyOS_Sans_SC_Bold.ttf --
 ### 3. 可视化拖拽设计器
 
 ```sh
-cargo run --release -p cpui-embedded --features os --example designer
+cargo run --release -p mio-embedded --features os --example designer
 ```
 
-[designer.rs](crates/cpui-embedded/examples/designer.rs)（对标 SquareLine Studio / GUI Guider）：左侧组件库点击添加；中间画布可切换 128×64 OLED（3 倍像素放大）/ 284×240 ST7789 / 480×320，支持鼠标拖拽、右下角缩放、网格对齐与实时交互预览；右侧属性面板。`[导出源码]` 生成 `#![no_std]` 零堆 Rust 模块（仅导入实际用到的符号），默认写入 `examples/generated_ui.rs`，可用 `--export <路径>` 指定。[designer_codegen.rs](crates/cpui-embedded/tests/designer_codegen.rs) 以 `#[deny(warnings)]` 编译导出样例并校验渲染与按钮交互。
+[designer.rs](crates/mio-embedded/examples/designer.rs)（对标 SquareLine Studio / GUI Guider）：左侧组件库点击添加；中间画布可切换 128×64 OLED（3 倍像素放大）/ 284×240 ST7789 / 480×320，支持鼠标拖拽、右下角缩放、网格对齐与实时交互预览；右侧属性面板。`[导出源码]` 生成 `#![no_std]` 零堆 Rust 模块（仅导入实际用到的符号），默认写入 `examples/generated_ui.rs`，可用 `--export <路径>` 指定。[designer_codegen.rs](crates/mio-embedded/tests/designer_codegen.rs) 以 `#[deny(warnings)]` 编译导出样例并校验渲染与按钮交互。
 
 ## 桌面 Linux 实时仿真、热更新与真机联调
 
 ```sh
 # 1. 启动 Linux 桌面三端交互仿真器（窗口内按 1=128x64 OLED, 2=284x240 ST7789, 3=480x320 Desktop, D=脏矩形透视）
-cargo run --locked --release -p cpui-embedded --features os --example simulator
+cargo run --locked --release -p mio-embedded --features os --example simulator
 
-# 2. 桌面 + STM32C532 真机串口实时热同步（修改 crates/cpui-embedded/examples/live_ui.cfg 即 0ms 同步双端）
-cargo run --locked --release -p cpui-embedded --features os --example simulator -- --sync-serial /dev/ttyACM0
+# 2. 桌面 + STM32C532 真机串口实时热同步（修改 crates/mio-embedded/examples/live_ui.cfg 即 0ms 同步双端）
+cargo run --locked --release -p mio-embedded --features os --example simulator -- --sync-serial /dev/ttyACM0
 
 # 3. 源码 + 配置双监听自动热重载脚本
 ./scripts/hot_reload.sh /dev/ttyACM0
@@ -142,24 +164,25 @@ cargo run --locked --release -p cpui-embedded --features os --example simulator 
 ```sh
 (cd firmware/riscv32-qemu && cargo build --release)
 qemu-system-riscv32 -machine virt -bios none -display none -monitor none -serial stdio \
-  -kernel firmware/riscv32-qemu/target/riscv32imc-unknown-none-elf/release/cpui-riscv32-qemu
+  -kernel firmware/riscv32-qemu/target/riscv32imc-unknown-none-elf/release/mio-riscv32-qemu
 ```
 
 ## 构建与全量测试命令
 
 ```sh
-# 单元测试、集成测试与文档测试（cpui-embedded 35 项 + cpui-icons 20 项）
-cargo test --locked -p cpui-embedded --all-features
+# 单元测试、集成测试与文档测试（mio-embedded + cpui-icons + mio-ui）
+cargo test --locked -p mio-embedded --all-features
 cargo test --locked -p cpui-icons --all-features
+cargo test --locked -p mio-ui
 
 # Clippy 严格零警告检查
-cargo clippy --locked -p cpui-embedded -p cpui-fontconv --all-targets --all-features -- -D warnings
+cargo clippy --locked -p mio-embedded -p cpui-fontconv -p mio-ui --all-targets --all-features -- -D warnings
 
 # 跨架构交叉编译（Cortex-M3 / Cortex-M33 / RISC-V32 / ARM64 Linux musl）
-cargo check --locked -p cpui-embedded --features "embedded,defmt" --target thumbv7m-none-eabi
-cargo check --locked -p cpui-embedded --features "embedded,defmt" --target thumbv8m.main-none-eabi
-cargo check --locked -p cpui-embedded --features "embedded,defmt" --target riscv32imc-unknown-none-elf
-cargo check --locked -p cpui-embedded --features linux-fb --target aarch64-unknown-linux-musl
+cargo check --locked -p mio-embedded --features "embedded,defmt" --target thumbv7m-none-eabi
+cargo check --locked -p mio-embedded --features "embedded,defmt" --target thumbv8m.main-none-eabi
+cargo check --locked -p mio-embedded --features "embedded,defmt" --target riscv32imc-unknown-none-elf
+cargo check --locked -p mio-embedded --features linux-fb --target aarch64-unknown-linux-musl
 
 # 裸机固件构建（已内置 .cargo/config.toml 默认架构）
 (cd firmware/stm32c532-oled && cargo build --release)
