@@ -1,0 +1,28 @@
+[package]
+name = "mio-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Interactive project wizard, static glyph/resource checker, and headless replay runner for Mio"
+
+[[bin]]
+name = "mio-ui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
+indicatif = "0.18"
+mio-embedded = { path = "../../crates/mio-embedded", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+libc.workspace = true
+tempfile = "3"
+
+[lints]

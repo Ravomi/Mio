@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/cpui-fontconv"]
+members = ["crates/*", "tools/cpui-fontconv", "tools/mio-ui"]
 default-members = ["crates/mio-embedded", "crates/cpui-icons"]
 exclude = ["firmware/stm32c532-oled", "firmware/riscv32-qemu"]
 
