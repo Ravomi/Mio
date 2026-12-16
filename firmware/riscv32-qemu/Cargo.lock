@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "cpui-embedded"
+name = "mio-embedded"
 version = "0.3.0"
 dependencies = [
  "cpui-icons",
@@ -16,10 +16,10 @@ name = "cpui-icons"
 version = "0.3.0"
 
 [[package]]
-name = "cpui-riscv32-qemu"
+name = "mio-riscv32-qemu"
 version = "0.1.0"
 dependencies = [
- "cpui-embedded",
+ "mio-embedded",
  "embedded-hal",
 ]
 

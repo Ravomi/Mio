@@ -8,7 +8,7 @@ use crate::IRect;
 /// # Examples
 ///
 /// ```
-/// # use cpui_embedded::Rect;
+/// # use mio_embedded::Rect;
 /// let rect = Rect::new(10.0, 10.0, 100.0, 40.0);
 /// assert!(rect.contains(50.0, 20.0));
 /// assert_eq!(rect.right(), 110.0);
@@ -32,7 +32,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// let rect = Rect::new(10.0, 20.0, 100.0, 40.0);
     /// assert_eq!((rect.x, rect.w), (10.0, 100.0));
@@ -46,7 +46,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// assert_eq!(Rect::new(10.0, 0.0, 100.0, 40.0).right(), 110.0);
     /// ```
@@ -59,7 +59,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// assert_eq!(Rect::new(0.0, 20.0, 100.0, 40.0).bottom(), 60.0);
     /// ```
@@ -74,7 +74,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// let button = Rect::new(0.0, 0.0, 80.0, 32.0);
     /// assert!(button.contains(40.0, 16.0));
@@ -89,7 +89,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// let a = Rect::new(0.0, 0.0, 100.0, 100.0);
     /// let b = Rect::new(50.0, 50.0, 100.0, 100.0);
@@ -111,7 +111,7 @@ impl Rect {
     /// # Examples
     ///
     /// ```
-    /// use cpui_embedded::Rect;
+    /// use mio_embedded::Rect;
     ///
     /// let card = Rect::new(0.0, 0.0, 200.0, 100.0);
     /// assert_eq!(card.inset(16.0, 8.0), Rect::new(16.0, 8.0, 168.0, 84.0));
@@ -174,7 +174,7 @@ pub(crate) fn pixel_round(v: f32) -> i32 {
 /// # Examples
 ///
 /// ```
-/// # use cpui_embedded::Corners;
+/// # use mio_embedded::Corners;
 /// let tab = Corners { bottom_left: 0.0, bottom_right: 0.0, ..Corners::all(6.0) };
 /// assert_eq!(tab, Corners::from([6.0, 6.0, 0.0, 0.0]));
 /// assert_eq!(tab.max(), 6.0);

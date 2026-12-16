@@ -394,7 +394,7 @@ pub struct OsWindowConfig {
 impl Default for OsWindowConfig {
     fn default() -> Self {
         Self {
-            title: String::from("cpui-embedded // OS Simulator"),
+            title: String::from("mio-embedded // OS Simulator"),
             window_width: 720,
             window_height: 520,
             frame_interval: Duration::from_millis(16),

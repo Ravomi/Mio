@@ -1,12 +1,12 @@
 [package]
-name = "cpui-stm32c532-oled"
+name = "mio-stm32c532-oled"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-cpui-embedded = { path = "../../crates/cpui-embedded", default-features = false, features = ["embedded"] }
+mio-embedded = { path = "../../crates/mio-embedded", default-features = false, features = ["embedded"] }
 embedded-hal = "1.0"
 
 [profile.release]

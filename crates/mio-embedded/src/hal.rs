@@ -308,7 +308,8 @@ where
         self.spi.write(&[0x2C]).map_err(HalError::Bus)?;
         self.dc.set_high().map_err(HalError::Pin)?;
 
-        let mut chunk = [0u8; 256];
+        // Five payload writes per 284x4 strip, with a bounded 512-byte stack buffer.
+        let mut chunk = [0u8; 512];
         let mut filled = 0usize;
 
         if clipped == rect {

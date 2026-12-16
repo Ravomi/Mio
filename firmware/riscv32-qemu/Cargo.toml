@@ -1,12 +1,12 @@
 [package]
-name = "cpui-riscv32-qemu"
+name = "mio-riscv32-qemu"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-cpui-embedded = { path = "../../crates/cpui-embedded", default-features = false, features = ["embedded"] }
+mio-embedded = { path = "../../crates/mio-embedded", default-features = false, features = ["embedded"] }
 embedded-hal = "1.0"
 
 [profile.release]
@@ -15,3 +15,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = false
+
+[profile.release.package.mio-embedded]
+opt-level = 3

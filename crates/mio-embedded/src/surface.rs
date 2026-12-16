@@ -264,11 +264,54 @@ impl<P: Pixel> Canvas for StripBuffer<'_, P> {
         }
         let w = self.rect.width() as usize;
         let idx = (y - self.rect.y0) as usize * w + (x - self.rect.x0) as usize;
-        if alpha == 255 {
-            self.pixels[idx] = P::from_color(fg);
-        } else {
-            let bg = self.pixels[idx].to_color();
-            self.pixels[idx] = P::from_color(Color::blend_over(bg, fg, alpha));
+        self.pixels[idx].blend_mask(fg, alpha);
+    }
+
+    fn blend_alpha_mask(
+        &mut self,
+        pos: (i32, i32),
+        width: usize,
+        height: usize,
+        bpp: u8,
+        packed: &[u8],
+        fg: Color,
+    ) {
+        let clip = IRect::new(pos.0, pos.1, width as i32, height as i32).intersect(self.rect);
+        if clip.is_empty() {
+            return;
+        }
+        let stride = self.rect.width() as usize;
+        for y in clip.y0..clip.y1 {
+            let start = (y - self.rect.y0) as usize * stride + (clip.x0 - self.rect.x0) as usize;
+            let row = &mut self.pixels[start..start + clip.width() as usize];
+            let src = (y - pos.1) as usize * width + (clip.x0 - pos.0) as usize;
+            match bpp {
+                8 => {
+                    for (pixel, &alpha) in row.iter_mut().zip(packed.get(src..).unwrap_or_default())
+                    {
+                        pixel.blend_mask(fg, alpha);
+                    }
+                }
+                4 => {
+                    // A clipped row can start in the low nibble of the previous byte.
+                    let (head, rest) = row.split_at_mut(src & 1);
+                    if let Some(pixel) = head.first_mut() {
+                        pixel.blend_mask(fg, unpack_alpha_sample(packed, src, 4));
+                    }
+                    let bytes = packed.get(src.div_ceil(2)..).unwrap_or_default();
+                    for (pair, &byte) in rest.chunks_mut(2).zip(bytes) {
+                        pair[0].blend_mask(fg, (byte >> 4) * 17);
+                        if let Some(pixel) = pair.get_mut(1) {
+                            pixel.blend_mask(fg, (byte & 15) * 17);
+                        }
+                    }
+                }
+                _ => {
+                    for (i, pixel) in row.iter_mut().enumerate() {
+                        pixel.blend_mask(fg, unpack_alpha_sample(packed, src + i, bpp));
+                    }
+                }
+            }
         }
     }
 
@@ -439,5 +482,60 @@ impl<C: Canvas + ?Sized> Canvas for ClippedCanvas<'_, C> {
         if !clipped.is_empty() {
             self.inner.fill_rect(clipped, color);
         }
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    use crate::Rgb565;
+
+    #[test]
+    fn packed_blend_matches_expanded_channels() {
+        for value in 0..=u16::MAX {
+            let bg = Rgb565(value);
+            let fg = Color::rgb(value as u8, 253, (value >> 8) as u8);
+            for alpha in [0, 1, 17, 127, 128, 238, 254, 255] {
+                let mut actual = bg;
+                actual.blend_mask(fg, alpha);
+                assert_eq!(
+                    actual,
+                    Color::blend_over(bg.to_color(), fg, alpha).to_rgb565()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn odd_clipped_masks_match_scalar_including_truncated_input() {
+        let data = [0x1f, 0x40, 0xac, 0x73, 0x51, 0xe0, 0xb2, 0x6a];
+        for bpp in [1, 2, 4, 8] {
+            for x in 0..3 {
+                for n in 0..=data.len() {
+                    let mut buf = [Rgb565(0x3821); 9];
+                    let mut strip = StripBuffer::new(IRect::new(x, 0, 3, 3), &mut buf).unwrap();
+                    strip.blend_alpha_mask((0, 0), 5, 3, bpp, &data[..n], Color::WHITE);
+                    for (i, pixel) in buf.iter().enumerate() {
+                        let src = i / 3 * 5 + i % 3 + x as usize;
+                        let a = unpack_alpha_sample(&data[..n], src, bpp);
+                        assert_eq!(
+                            *pixel,
+                            Color::blend_over(Rgb565(0x3821).to_color(), Color::WHITE, a)
+                                .to_rgb565()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn q16_matches_linear_ramp_in_both_directions() {
+        let a = Color::rgba(1, 254, 0, 255);
+        let b = Color::rgba(254, 1, 255, 0);
+        for t in 0..=65536 {
+            assert_eq!(a.lerp_q16(b, t), a.lerp(b, t as f32 / 65536.0));
+        }
+        assert_eq!(a.lerp_q16(b, u32::MAX), b);
     }
 }

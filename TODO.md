@@ -1,16 +1,18 @@
-# cpui-embedded TODO
+# Mio TODO
 
-本仓库是面向裸机 MCU、Linux `/dev/fb0` MPU 与桌面仿真宿主的 `#![no_std]` 零堆（0 Heap）图形引擎母本。相邻仓库 `../RavomIO` 已将本仓 `crates/cpui-embedded` 与 `crates/cpui-icons` 拆分为 `ravomio-ui`、`ravomio-hal`、`ravomio-host` 三个解耦 crate（`RavomIO` 提交 `ac84fe8`），并在 ESP32-C3 + ST7789 RGB565（`CATCAT` 284×240）场景下持续演进。
+本仓库是面向裸机 MCU、Linux `/dev/fb0` MPU 与桌面仿真宿主的 `#![no_std]` 零堆（0 Heap）图形引擎母本。相邻仓库 `../RavomIO` 已将本仓 `crates/mio-embedded` 与 `crates/cpui-icons` 拆分为 `ravomio-ui`、`ravomio-hal`、`ravomio-host` 三个解耦 crate（`RavomIO` 提交 `ac84fe8`），并在 ESP32-C3 + ST7789 RGB565（`CATCAT` 284×240）场景下持续演进。
 
 以下为待推进事项，不代表已实现或已获实板加速收益。
 
-## 1. 与 `RavomIO` 同源架构收敛
+## 1. 独立引擎与发布边界
 
-- [ ] 消除双仓源码分叉：确定单一主干方案——将本仓 `crates/cpui-embedded` 按职责同步拆为 `ui`（纯 `#![no_std]` 核心与图标）、`hal`（`embedded-hal` 1.0 驱动）、`host`（`winit`/`softbuffer` 与 Linux `fbdev`/`evdev`）供 `RavomIO` 统一复用，或以 `RavomIO/crates/{ui,hal,host}` 为上游定期单向回迁。
+- [x] 独立维护嵌入式核心。桌面 CPUI 为历史来源，RavomIO 为外部应用参考，不要求双仓同构。
 - [ ] 回迁 `RavomIO` 已验证的光栅动效原语：同步 `mix_rgb565`、`RasterFade<B>` 与 `CircularReveal`（纯整数 RGB565 渐变与圆环揭示差分，零内部分配，调用方自带缓存预算）及配套 38 项单测/文档测试，并继续跟进可中断时间驱动转场。
 - [ ] 发布包名与商标合规收口：按 `TRADEMARKS.md` 与 `NOTICE` 要求，在公开发布至 crates.io 前确定不占用 `CPUI` 商标的独立 crate 名称，清理 `publish = false` 临时门控。
 
-## 2. 借 `RavomIO`（无 FPU RISC-V + RGB565 彩屏）基准反哺的性能优化
+## 2. 无 FPU RISC-V + RGB565 彩屏性能优化
+
+阶段结果见 [RV32 实测](docs/G5-rv32.md)。已提供整数过渡与可选绘制列表，后续测峰值栈、真实 SPI 延迟及复杂控件覆盖。
 
 本仓此前真机数据主要来自 STM32C532（144 MHz Cortex-M33，含硬件 FPU）+ 128×64 1-bit I2C OLED；无 FPU 的 `riscv32imc`（ESP32-C3 / CH32）与 RGB565 抗锯齿彩屏能暴露被 1-bit 单色屏和硬件 FPU 掩盖的热路径瓶颈。每项优化均需对照改动前后的 `.elf` 体积、峰值栈/静态 RAM、帧耗时与像素回归测试：
 

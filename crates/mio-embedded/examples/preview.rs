@@ -1,4 +1,4 @@
-//! Renders the SAME CPUI-style immediate-mode UI across all 3 hardware tiers:
+//! Renders the SAME Mio-style immediate-mode UI across all 3 hardware tiers:
 //! 1. u8g2-class 128×64 1-bit OLED (128-byte stack page buffer)
 //! 2. CATCAT-class 284×240 RGB565 SPI TFT (4-line 2272-byte stack strip buffer)
 //! 3. Linux MPU / Desktop 480×320 XRGB8888 surface
@@ -9,7 +9,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 
-use cpui_embedded::{
+use mio_embedded::{
     Canvas, Color, DamageList, DisplaySink, IRect, Input, MonoPageSink, Rgb565, Style, Theme, Ui,
     Xrgb8888, render_mono_pages, render_strips,
 };
@@ -22,7 +22,7 @@ const MENU_ITEMS: &[&str] = &[
     "05. Target: no_std",
 ];
 
-/// Shared CPUI-style immediate-mode UI rendered identically on OLED, ST7789, and MPU/Desktop.
+/// Shared Mio-style immediate-mode UI rendered identically on OLED, ST7789, and MPU/Desktop.
 fn draw_app<C: Canvas + ?Sized>(
     canvas: &mut C,
     screen: IRect,
@@ -40,9 +40,9 @@ fn draw_app<C: Canvas + ?Sized>(
         Style::new().p(pad).gap(gap).bg(theme.bg).border(theme.border),
         |ui| {
             ui.label(if compact {
-                "CPUI 128x64 OLED"
+                "Mio 128x64 OLED"
             } else {
-                "cpui-embedded // pure CPU no_std"
+                "mio-embedded // pure CPU no_std"
             });
 
             let bar_w = if compact {
@@ -133,7 +133,7 @@ impl<P: Copy + Default> PixelFb<P> {
     }
 }
 
-impl<P: cpui_embedded::Pixel> DisplaySink<P> for PixelFb<P> {
+impl<P: mio_embedded::Pixel> DisplaySink<P> for PixelFb<P> {
     type Error = ();
 
     fn flush(&mut self, rect: IRect, pixels: &[P]) -> Result<(), Self::Error> {

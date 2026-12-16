@@ -1,9 +1,9 @@
 //! Real bare-metal `#![no_std]` firmware driving **波特律动 STM32C532CCT6** (`F 00001`,
 //! ARM Cortex-M33 @ 48 MHz / 144 MHz HSI) + **1.3" I2C OLED** (`OLED_1.3 F 00003`, CH1116/SH1106
-//! 128×64 + 3-way thumbwheel `UP`/`DN`/`OK`) using `cpui-embedded` (`128 B` stack page buffer).
+//! 128×64 + 3-way thumbwheel `UP`/`DN`/`OK`) using `mio-embedded` (`128 B` stack page buffer).
 //!
 //! Capabilities:
-//! 1. Full CPUI immediate-mode UI (`col`, `row`, `label`, `bar_framed`, `button`, `list`).
+//! 1. Full Mio immediate-mode UI (`col`, `row`, `label`, `bar_framed`, `button`, `list`).
 //! 2. On-device hardware FPS benchmark (`[BNCH]` button or `'b'` over `/dev/ttyACM0`) measuring
 //!    400 kHz Fast-Mode vs max zero-NACK Turbo I2C across Full-Screen (1024 B), Label (120 B),
 //!    and ±1px Progress Bar Delta (2 B).
@@ -17,9 +17,9 @@ use core::convert::Infallible;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
-use cpui_embedded::hal::{BitBangI2c, GpioKeypad, OledConfig, Ssd1306I2c};
-use cpui_embedded::pal::{AtomicClock, EmbeddedPal, InputTracker, Pal, PalEvent, elapsed_ms};
-use cpui_embedded::{
+use mio_embedded::hal::{BitBangI2c, GpioKeypad, OledConfig, Ssd1306I2c};
+use mio_embedded::pal::{AtomicClock, EmbeddedPal, InputTracker, Pal, PalEvent, elapsed_ms};
+use mio_embedded::{
     AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DialogAction, FONT_5X7,
     FONT_CJK_12_1BPP, FixedText, FrameStats, IRect, IconName, Input, MonoPageBuffer, MonoPageSink,
     StatusState, Style, Theme, Tone, Ui, render_mono_pages,
@@ -403,9 +403,9 @@ impl DelayNs for SysTickDelay {
 /// High-resolution microsecond timestamp combining 1 ms `CLOCK` + 144 MHz `SYST_CVR`.
 fn now_us() -> u64 {
     loop {
-        let ms1 = cpui_embedded::Clock::now_ms(&CLOCK) as u64;
+        let ms1 = mio_embedded::Clock::now_ms(&CLOCK) as u64;
         let cvr = unsafe { read_volatile(SYST_CVR) & 0x00FF_FFFF } as u64;
-        let ms2 = cpui_embedded::Clock::now_ms(&CLOCK) as u64;
+        let ms2 = mio_embedded::Clock::now_ms(&CLOCK) as u64;
         if ms1 == ms2 {
             let sub_us = ((SYSTICK_RELOAD as u64).saturating_sub(cvr)) / (TICKS_PER_US as u64);
             return ms1 * 1_000 + sub_us;
@@ -572,7 +572,7 @@ fn probe_oled_layout(delay: &mut SysTickDelay) -> Option<(PinLayout, u8)> {
 const OLED_LIST_ITEMS_EN: [&str; 6] = [
     "1.STM32C532 144MHz",
     "2.SH1106 0x3D 94FPS",
-    "3.CPUI v0.3 Animator",
+    "3.Mio v0.3 Animator",
     "4.298 Vector Icons",
     "5.128B Stack / 0Heap",
     "6.Smooth Glide List",
@@ -666,7 +666,7 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
 
     // Zero outer border padding on 128x64 OLED so every single row fits inside y = 0..64 unclipped!
     ui.col(Style::new().gap(1).bg(theme.bg), |ui| {
-        // y = 0..13 (zh) or 0..11 (en): Top CPUI 4-Tab Bar with gliding 2px underline!
+        // y = 0..13 (zh) or 0..11 (en): Top Mio 4-Tab Bar with gliding 2px underline!
         let tab_titles: [&str; 4] = if zh {
             ["主页", "控制", "树形", "表盘"]
         } else {
@@ -992,13 +992,13 @@ fn draw_c532_oled<C: Canvas + ?Sized>(
         if zh {
             "中文动画同步成功！"
         } else {
-            "CPUI 0.3 ANIM OK"
+            "Mio 0.3 ANIM OK"
         },
         screen,
     );
     let dlg_act = ui.dialog(
         &mut out.next.dialog_open,
-        if zh { "确认保存配置？" } else { "CPUI 0.3 MODAL" },
+        if zh { "确认保存配置？" } else { "Mio 0.3 MODAL" },
         if zh { "零堆内存渲染引擎" } else { "144MHz Zero-Heap" },
         screen,
     );
@@ -1318,7 +1318,7 @@ fn firmware_main() -> ! {
     delay.delay_ms(40);
 
     uart_write_str("\r\n========================================================\r\n");
-    uart_write_str(" cpui-embedded v0.3 // STM32C532 + CPUI ANIMATED WIDGETS\r\n");
+    uart_write_str(" Mio v0.3 // STM32C532 + Mio ANIMATED WIDGETS\r\n");
     uart_write_str("========================================================\r\n");
 
     let mut wait_ticks = 0u32;
@@ -1490,7 +1490,7 @@ fn firmware_main() -> ! {
             continue;
         }
 
-        let mut frame = cpui_embedded::FrameInput::default();
+        let mut frame = mio_embedded::FrameInput::default();
         if elapsed_ms(now, last_keypad_ms) >= 15 {
             last_keypad_ms = now;
             if let Ok(polled) = tracker.poll_frame(&mut pal) {

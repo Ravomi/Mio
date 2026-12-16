@@ -1,5 +1,5 @@
 //! `cpui-fontconv`: Offline TTF/OTF to `#![no_std]` `1 / 2 / 4 / 8 bpp` anti-aliased proportional
-//! & CJK subset font converter for `cpui-embedded` (Rust equivalent of LVGL's `lv_font_conv`).
+//! & CJK subset font converter for `mio-embedded` (Rust equivalent of LVGL's `lv_font_conv`).
 //!
 //! Example:
 //!   cargo run -p cpui-fontconv -- \

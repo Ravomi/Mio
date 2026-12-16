@@ -14,11 +14,11 @@ use core::convert::Infallible;
 use core::panic::PanicInfo;
 use core::ptr::write_volatile;
 
-use cpui_embedded::hal::{
+use mio_embedded::hal::{
     AsyncSpiDma, NoPin, OledConfig, Ssd1306I2c, St7789, St7789Config, St7789Dma,
 };
-use cpui_embedded::pal::{Clock, EmbeddedPal, InputTracker, NullInput, Pal, PalEvent};
-use cpui_embedded::{
+use mio_embedded::pal::{Clock, EmbeddedPal, InputTracker, NullInput, Pal, PalEvent};
+use mio_embedded::{
     Animator, ButtonVariant, Canvas, ChromArt2dSim, Color, DamageList, FONT_CJK_12_1BPP,
     FONT_CJK_15_4BPP, FONT_CJK_20_4BPP, FixedText, IRect, IconName, Input, Rgb565, Style, Theme,
     Tone, Ui, render_mono_pages, render_strips, render_strips_accelerated_dma,
@@ -158,7 +158,7 @@ impl AsyncSpiDma for QemuSpiDma {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn riscv_main() -> ! {
-    uart_puts("[QEMU-RISCV32] Booting cpui-embedded bare-metal verification...\n");
+    uart_puts("[QEMU-RISCV32] Booting Mio bare-metal verification...\n");
 
     // 1. Verify CATCAT ST7789 284x240 RGB565 over SPI with 4-line 2272-byte stack strip buffer
     let st_cfg = St7789Config::catcat_284x240();
@@ -264,7 +264,7 @@ pub extern "C" fn riscv_main() -> ! {
     oled_dmg.push(oled_bounds);
 
     let mut tracker = InputTracker::new();
-    let mut frame_in = cpui_embedded::FrameInput::default();
+    let mut frame_in = mio_embedded::FrameInput::default();
     tracker.apply_event(PalEvent::Confirm, &mut frame_in);
     let mut btn_clicked = false;
 
@@ -380,6 +380,19 @@ pub extern "C" fn riscv_main() -> ! {
     let mut ping = [Rgb565::BLACK; 284 * 4];
     let mut pong = [Rgb565::BLACK; 284 * 4];
     let mut dma2d = ChromArt2dSim::new(64);
+    let frame = mio_embedded::frame::Frame::<48, 4096>::record(dma_bounds, |c| {
+        let mut ui = Ui::new(c, dma_bounds, Theme::DARK, Input::default())
+            .with_font(&FONT_CJK_15_4BPP);
+        ui.col(Style::column().p(8).gap(6).bg(Theme::DARK.bg), |ui| {
+            ui.text_sized("嵌入式系统", &FONT_CJK_20_4BPP, Theme::DARK.text);
+            ui.badge("零堆内存", Tone::Success);
+            ui.paragraph("硬件加速与双缓冲乒乓传输，动画丝滑。", Some(200));
+            ui.with_scoped_font(&FONT_CJK_12_1BPP, |ui| {
+                ui.label("波特律动");
+            });
+        });
+    })
+    .unwrap();
     let dma_stats = render_strips_accelerated_dma(
         &dma_dmg,
         Theme::DARK.bg,
@@ -387,18 +400,7 @@ pub extern "C" fn riscv_main() -> ! {
         &mut pong,
         &mut dma2d,
         &mut dma_drv,
-        |c| {
-            let mut ui = Ui::new(c, dma_bounds, Theme::DARK, Input::default())
-                .with_font(&FONT_CJK_15_4BPP);
-            ui.col(Style::column().p(8).gap(6).bg(Theme::DARK.bg), |ui| {
-                ui.text_sized("嵌入式系统", &FONT_CJK_20_4BPP, Theme::DARK.text);
-                ui.badge("零堆内存", Tone::Success);
-                ui.paragraph("硬件加速与双缓冲乒乓传输，动画丝滑。", Some(200));
-                ui.with_scoped_font(&FONT_CJK_12_1BPP, |ui| {
-                    ui.label("波特律动");
-                });
-            });
-        },
+        |c| frame.replay(c),
     )
     .unwrap();
     let spi = dma_drv.bus_mut();
@@ -414,7 +416,13 @@ pub extern "C" fn riscv_main() -> ! {
         qemu_exit(false);
     }
 
+    // QEMU virt, single hart: read the low word before formatting the report.
+    let instructions: u32;
+    unsafe { core::arch::asm!("rdinstret {}", out(reg) instructions, options(nostack)) };
     let mut report = FixedText::<192>::new();
+    report.push_str("instret=");
+    report.push_u32(instructions);
+    report.push_str(" ");
     report.push_str("[QEMU-RISCV32] PASS: ST7789 full=");
     report.push_u32(full_stats.bytes);
     report.push_str("B delta=");

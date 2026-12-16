@@ -3,7 +3,7 @@
 //! against the current public API and render a non-empty, interactive UI.
 //!
 //! Refresh the fixture after changing the generator:
-//!   cargo run --release -p cpui-embedded --features os --example designer -- \
+//!   cargo run --release -p mio-embedded --features os --example designer -- \
 //!     --verify-designer /tmp/dv && cp /tmp/dv/generated_ui.rs tests/fixtures/designer_generated_ui.rs
 
 #[deny(warnings)]
@@ -11,7 +11,7 @@ mod generated {
     include!("fixtures/designer_generated_ui.rs");
 }
 
-use cpui_embedded::{Canvas, IRect, Input, Pixel, Rgb565, StripBuffer, Theme};
+use mio_embedded::{Canvas, IRect, Input, Pixel, Rgb565, StripBuffer, Theme};
 use generated::{DesignedState, render_designed_ui};
 
 fn render(state: &mut DesignedState, input: Input, focus: usize) -> (usize, Vec<Rgb565>) {

@@ -1,6 +1,6 @@
 use core::convert::Infallible;
 
-use cpui_embedded::{
+use mio_embedded::{
     ButtonVariant, Canvas, Clock, Color, DamageList, EmbeddedPal, FixedText, IRect, InputSource,
     InputTracker, MonoPageSink, Pal, PalError, PalEvent, Rgb565, StripBuffer, Style, Theme, Tone,
     Ui, render_mono_pages,
@@ -162,11 +162,11 @@ fn pal_input_tracker_and_cpui_components_interact_cleanly() {
 #[cfg(feature = "embedded")]
 mod embedded_hal_tests {
     use super::*;
-    use cpui_embedded::hal::{
+    use mio_embedded::hal::{
         BitBangI2c, BitBangI2cError, GpioKeypad, NoPin, OledConfig, Ssd1306I2c, Ssd1306Spi,
         St7789, St7789Config,
     };
-    use cpui_embedded::render_strips;
+    use mio_embedded::render_strips;
     use embedded_hal::delay::DelayNs;
     use embedded_hal::digital::{ErrorType as PinErr, InputPin, OutputPin};
     use embedded_hal::i2c::{ErrorType as I2cErr, I2c, Operation as I2cOp};
@@ -424,7 +424,7 @@ mod embedded_hal_tests {
 #[cfg(all(feature = "linux-fb", target_os = "linux"))]
 #[test]
 fn evdev_mapper_translates_touch_and_keys() {
-    use cpui_embedded::linux_fb::{EvdevMapper, RawInputEvent};
+    use mio_embedded::linux_fb::{EvdevMapper, RawInputEvent};
     let mut mapper = EvdevMapper::new();
     assert_eq!(
         mapper.map_event(RawInputEvent {

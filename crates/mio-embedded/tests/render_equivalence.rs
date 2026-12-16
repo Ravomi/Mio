@@ -1,4 +1,4 @@
-use cpui_embedded::{
+use mio_embedded::{
     Canvas, Color, DamageList, DisplaySink, IRect, Input, MonoPageSink, Pixel, Rgb565, Style,
     Theme, Ui, Xrgb8888, render_mono_pages, render_strips,
 };
@@ -60,7 +60,7 @@ impl<P: Pixel> DisplaySink<P> for MemPixelPanel<P> {
 #[test]
 fn mono_oled_128x64_paged_equivalence() {
     let screen = IRect::new(0, 0, 128, 64);
-    let draw_scene = |canvas: &mut cpui_embedded::MonoPageBuffer<'_>, filled: u32| -> IRect {
+    let draw_scene = |canvas: &mut mio_embedded::MonoPageBuffer<'_>, filled: u32| -> IRect {
         let mut bar_rect = IRect::EMPTY;
         let mut ui = Ui::new(canvas, screen, Theme::MONO, Input::default());
         ui.col(Style::new().p(4).gap(4).bg(Color::BLACK).border(Color::WHITE), |ui| {
@@ -129,7 +129,7 @@ fn st7789_284x240_rgb565_strip_equivalence_and_budget() {
     let screen = IRect::new(0, 0, 284, 240);
     let bar_rect = IRect::new(16, 40, 252, 32);
 
-    let draw_scene = |canvas: &mut cpui_embedded::StripBuffer<'_, Rgb565>, filled: u32| {
+    let draw_scene = |canvas: &mut mio_embedded::StripBuffer<'_, Rgb565>, filled: u32| {
         canvas.fill_rect(screen, Theme::DARK.bg);
         canvas.draw_bar(bar_rect, filled, Theme::DARK.bar_fg, Theme::DARK.bar_bg);
     };
@@ -203,7 +203,7 @@ fn xrgb8888_damage_merge_and_ui_interaction() {
 
     // Verify interactive pointer & keypad confirm responses
     let mut fb = [Xrgb8888::BLACK; 320 * 200];
-    let mut canvas = cpui_embedded::StripBuffer::new(screen, &mut fb).unwrap();
+    let mut canvas = mio_embedded::StripBuffer::new(screen, &mut fb).unwrap();
     let items = &["Item A", "Item B", "Item C"];
 
     let mut btn_clicked = false;
@@ -229,10 +229,10 @@ fn xrgb8888_damage_merge_and_ui_interaction() {
 #[cfg(all(feature = "linux-fb", target_os = "linux"))]
 #[test]
 fn linux_fb_sink_writes_exact_dirty_bytes_and_decodes_evdev() {
-    use cpui_embedded::linux_fb::{FbInfo, LinuxFbSink, RawInputEvent};
+    use mio_embedded::linux_fb::{FbInfo, LinuxFbSink, RawInputEvent};
     use std::fs;
 
-    let path = std::env::temp_dir().join("cpui_embedded_test_fb0.bin");
+    let path = std::env::temp_dir().join("mio_embedded_test_fb0.bin");
     // 16x8 RGB565 framebuffer = 256 bytes
     fs::write(&path, vec![0u8; 16 * 8 * 2]).unwrap();
 

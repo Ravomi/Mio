@@ -1,4 +1,4 @@
-use cpui_embedded::{
+use mio_embedded::{
     AsyncDisplaySink, Canvas, ChromArt2dSim, Color, DamageList, DisplaySink, FONT_CJK_12_1BPP,
     FONT_CJK_15_4BPP, FONT_CJK_20_4BPP, IRect, Input, Rgb565, StripBuffer, Style, TextFont, Theme,
     Tone, Ui, WrappedLineIter, Xrgb8888, render_strips, render_strips_accelerated_dma,
@@ -116,7 +116,7 @@ fn dma_ping_pong_and_chromart_2d_blitter_match_cpu_pixel_for_pixel() {
     let mut dmg = DamageList::<4>::with_bounds(screen);
     dmg.push(screen);
 
-    let draw_scene = |canvas: &mut dyn cpui_embedded::Canvas| {
+    let draw_scene = |canvas: &mut dyn mio_embedded::Canvas| {
         let mut sw = true;
         let mut ui = Ui::new(canvas, screen, Theme::DARK, Input::default())
             .with_font(&FONT_CJK_15_4BPP);
@@ -198,7 +198,7 @@ fn dma_ping_pong_and_chromart_2d_blitter_match_cpu_pixel_for_pixel() {
 #[cfg(feature = "embedded")]
 #[test]
 fn st7789_dma_driver_streams_nonblocking_rgb565_bursts() {
-    use cpui_embedded::hal::{AsyncSpiDma, NoPin, St7789Config, St7789Dma};
+    use mio_embedded::hal::{AsyncSpiDma, NoPin, St7789Config, St7789Dma};
 
     #[derive(Default)]
     struct MockSpiDma {

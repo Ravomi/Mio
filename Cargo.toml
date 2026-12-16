@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/cpui-fontconv"]
-default-members = ["crates/cpui-embedded", "crates/cpui-icons"]
+default-members = ["crates/mio-embedded", "crates/cpui-icons"]
 exclude = ["firmware/stm32c532-oled", "firmware/riscv32-qemu"]
 
 [workspace.package]
@@ -9,7 +9,7 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
-repository = "https://github.com/Ravomi/cpui-embedded"
+repository = "https://github.com/Ravomi/Mio"
 homepage = "https://cpui.io"
 authors = ["Chenyme", "DEEIX AI"]
 

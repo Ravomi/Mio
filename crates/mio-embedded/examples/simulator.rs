@@ -1,11 +1,11 @@
 //! Linux / Desktop interactive multi-tier hardware simulator + Animator + Hot-Reload + Serial HIL Sync!
 //!
 //! Run on Linux desktop:
-//!   cargo run --release -p cpui-embedded --features os --example simulator
+//!   cargo run --release -p mio-embedded --features os --example simulator
 //!
 //! Live-sync desktop interactions & `examples/live_ui.cfg` edits directly to the physical
 //! STM32C532CCT6 + 1.3" OLED over `/dev/ttyACM0`:
-//!   cargo run --release -p cpui-embedded --features os --example simulator -- --sync-serial /dev/ttyACM0
+//!   cargo run --release -p mio-embedded --features os --example simulator -- --sync-serial /dev/ttyACM0
 //!
 //! Shortcuts inside simulator window:
 //! - `1`: 128×64 1.3" SH1106/SSD1306 OLED (128 B stack page buffer)
@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
-use cpui_embedded::os::{OsPal, OsWindowConfig, run_window};
-use cpui_embedded::pal::{InputTracker, Pal, PalEvent};
-use cpui_embedded::{
+use mio_embedded::os::{OsPal, OsWindowConfig, run_window};
+use mio_embedded::pal::{InputTracker, Pal, PalEvent};
+use mio_embedded::{
     AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DialogAction, FixedText,
     FrameStats, IRect, IconName, Input, Rgb565, StatusState, Style, Theme, Tone, Ui, Xrgb8888,
     render_mono_pages, render_strips,
@@ -59,7 +59,7 @@ impl Tier {
 const MENU_ITEMS: &[&str] = &[
     "01. STM32C532 144MHz",
     "02. OLED 1.3 SH1106 94FPS",
-    "03. CPUI v0.3 Animator",
+    "03. Mio v0.3 Animator",
     "04. 298 Vector Icons",
     "05. 128B Stack / 0 Heap",
     "06. Smooth Glide List",
@@ -171,11 +171,11 @@ fn draw_shared_ui<C: Canvas + ?Sized>(
     if !state.title.is_empty() {
         hdr.push_str(&state.title);
     } else if compact {
-        hdr.push_str("CPUI 0.3 ");
+        hdr.push_str("Mio 0.3 ");
         hdr.push_u32(state.last_stats.bytes);
         hdr.push_str("B");
     } else {
-        hdr.push_str("CPUI // ");
+        hdr.push_str("Mio // ");
         hdr.push_u32(state.last_stats.bytes);
         hdr.push_str(" B flush");
     }
@@ -553,7 +553,7 @@ fn draw_shared_ui<C: Canvas + ?Sized>(
                     }
                     ui.alert(
                         Tone::Success,
-                        "CPUI v0.3 Embedded Qt Ready",
+                        "Mio v0.3 Embedded Qt Ready",
                         "Zero-heap Animator + 298 Vector Icons + PAL",
                     );
                 }
@@ -585,7 +585,7 @@ fn draw_shared_ui<C: Canvas + ?Sized>(
                         actions.mutated = true;
                     }
                     if ui
-                        .tree_item(0, "crates/cpui-embedded", true, &mut state.tree_open, false)
+                        .tree_item(0, "crates/mio-embedded", true, &mut state.tree_open, false)
                         .changed()
                     {
                         actions.mutated = true;
@@ -690,7 +690,7 @@ fn draw_shared_ui<C: Canvas + ?Sized>(
     ui.toast(
         state.toast_open,
         Tone::Success,
-        "CPUI v0.3 Spring Toast Synced!",
+        "Mio v0.3 Spring Toast Synced!",
         screen,
     );
     let dlg = ui.dialog(
@@ -894,7 +894,7 @@ impl SerialHilSync {
             return;
         };
         let title = if state.title.is_empty() {
-            "CPUI DESKTOP SYNC"
+            "Mio DESKTOP SYNC"
         } else {
             state.title.as_str()
         };
@@ -971,7 +971,7 @@ fn main() -> Result<(), String> {
     let mut verify_stage = 0u32;
 
     let cfg = OsWindowConfig {
-        title: format!("cpui-embedded v0.3 // {}", state.tier.label()),
+        title: format!("Mio v0.3 // {}", state.tier.label()),
         window_width: 780,
         window_height: 540,
         frame_interval: Duration::from_millis(16),
@@ -1236,7 +1236,7 @@ fn main() -> Result<(), String> {
             }
 
             ctx.set_title(&format!(
-                "cpui-embedded v0.3 // {} | flush: {} B ({} rects) | anim: {} [1/2/3 tier, D dirty]",
+                "Mio v0.3 // {} | flush: {} B ({} rects) | anim: {} [1/2/3 tier, D dirty]",
                 state.tier.label(),
                 state.last_stats.bytes,
                 state.last_stats.flushes,

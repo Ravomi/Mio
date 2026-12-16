@@ -1,4 +1,4 @@
-use cpui_embedded::IRect;
+use mio_embedded::IRect;
 
 #[test]
 fn damage_at_edges() {

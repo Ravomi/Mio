@@ -4,6 +4,7 @@ pub mod accel;
 pub mod cjk_fonts;
 pub mod damage;
 pub mod font;
+pub mod frame;
 mod geometry;
 #[cfg(feature = "embedded")]
 pub mod hal;

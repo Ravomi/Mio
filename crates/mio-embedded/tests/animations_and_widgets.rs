@@ -1,4 +1,4 @@
-use cpui_embedded::{
+use mio_embedded::{
     Animator, ButtonVariant, DialogAction, Easing, Glide, IRect, IconCategory, IconName, Input,
     MonoPageBuffer, Motion, Rgb565, StatusState, StripBuffer, Style, Theme, Tone, Transition, Ui,
     draw_icon, draw_icon_rotated,
@@ -85,7 +85,7 @@ fn animator_is_multipass_strip_safe_and_settles_to_zero_dirty_idle() {
     }
     assert!(anim.is_animating(), "switch knob should be in flight");
 
-    let mut dmg = cpui_embedded::DamageList::<8>::with_bounds(screen);
+    let mut dmg = mio_embedded::DamageList::<8>::with_bounds(screen);
     anim.collect_damage(&mut dmg);
     assert!(!dmg.is_empty(), "moving switch must push its dirty rect");
     assert!(dmg.as_slice()[0].height() <= 16, "only the switch row is marked dirty");
