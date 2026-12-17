@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a rendering, firmware, CLI, or performance bug.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description (问题描述)
+      description: What happened vs. what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction (复现步骤 / 命令)
+      description: Target platform, feature flags, and exact command or input to reproduce.
+      placeholder: "Target: riscv32imc-unknown-none-elf / feature: os\nCommand: ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Expected Fix & Verification (预期修复与验证)
+      description: Regression test or check to add/pass.
+    validations:
+      required: false

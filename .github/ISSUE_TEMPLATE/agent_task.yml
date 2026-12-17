@@ -1,0 +1,31 @@
+name: Agent Task / Feature
+description: Structured task for human or AI agent pickup (Goal, Constraints, Acceptance Criteria).
+title: "[Task]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal (目标)
+      description: Describe what needs to be implemented, optimized, or refactored.
+      placeholder: "e.g. Specialize StripBuffer<Rgb565>::blend_alpha_mask to avoid per-pixel dyn Canvas dispatch."
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Scope & Constraints (范围与约束)
+      description: Modules involved, no_std / zero-heap constraints, or files to avoid touching.
+      placeholder: "- Keep crates/mio-embedded #![no_std] and zero-heap\n- Do not modify upstream crates/cpui*"
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria (验收标准)
+      description: Exact tests, benchmarks, or checks that must pass before closing.
+      placeholder: "- cargo test --locked -p mio-embedded --all-features\n- cargo clippy --locked -p mio-embedded -p cpui-fontconv -p mio-ui --all-targets --all-features -- -D warnings"
+    validations:
+      required: true
