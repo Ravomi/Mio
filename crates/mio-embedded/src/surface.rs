@@ -276,6 +276,9 @@ impl<P: Pixel> Canvas for StripBuffer<'_, P> {
         packed: &[u8],
         fg: Color,
     ) {
+        if width == 0 || height == 0 {
+            return;
+        }
         let clip = IRect::new(pos.0, pos.1, width as i32, height as i32).intersect(self.rect);
         if clip.is_empty() {
             return;
@@ -289,7 +292,9 @@ impl<P: Pixel> Canvas for StripBuffer<'_, P> {
                 8 => {
                     for (pixel, &alpha) in row.iter_mut().zip(packed.get(src..).unwrap_or_default())
                     {
-                        pixel.blend_mask(fg, alpha);
+                        if alpha != 0 {
+                            pixel.blend_mask(fg, alpha);
+                        }
                     }
                 }
                 4 => {
@@ -300,9 +305,52 @@ impl<P: Pixel> Canvas for StripBuffer<'_, P> {
                     }
                     let bytes = packed.get(src.div_ceil(2)..).unwrap_or_default();
                     for (pair, &byte) in rest.chunks_mut(2).zip(bytes) {
+                        if byte == 0 {
+                            continue;
+                        }
                         pair[0].blend_mask(fg, (byte >> 4) * 17);
                         if let Some(pixel) = pair.get_mut(1) {
                             pixel.blend_mask(fg, (byte & 15) * 17);
+                        }
+                    }
+                }
+                2 => {
+                    let head_len = ((4 - (src & 3)) & 3).min(row.len());
+                    let (head, rest) = row.split_at_mut(head_len);
+                    for (i, pixel) in head.iter_mut().enumerate() {
+                        pixel.blend_mask(fg, unpack_alpha_sample(packed, src + i, 2));
+                    }
+                    let bytes = packed.get(src.div_ceil(4)..).unwrap_or_default();
+                    for (chunk, &byte) in rest.chunks_mut(4).zip(bytes) {
+                        if byte == 0 {
+                            continue;
+                        }
+                        for (k, pixel) in chunk.iter_mut().enumerate() {
+                            let alpha = ((byte >> (6 - (k << 1))) & 0x03) * 85;
+                            pixel.blend_mask(fg, alpha);
+                        }
+                    }
+                }
+                1 => {
+                    let head_len = ((8 - (src & 7)) & 7).min(row.len());
+                    let (head, rest) = row.split_at_mut(head_len);
+                    for (i, pixel) in head.iter_mut().enumerate() {
+                        pixel.blend_mask(fg, unpack_alpha_sample(packed, src + i, 1));
+                    }
+                    let bytes = packed.get(src.div_ceil(8)..).unwrap_or_default();
+                    let fg_px = P::from_color(fg);
+                    for (chunk, &byte) in rest.chunks_mut(8).zip(bytes) {
+                        if byte == 0 {
+                            continue;
+                        }
+                        if byte == 0xFF {
+                            chunk.fill(fg_px);
+                            continue;
+                        }
+                        for (k, pixel) in chunk.iter_mut().enumerate() {
+                            if (byte >> (7 - k)) & 1 != 0 {
+                                *pixel = fg_px;
+                            }
                         }
                     }
                 }
@@ -477,6 +525,40 @@ impl<C: Canvas + ?Sized> Canvas for ClippedCanvas<'_, C> {
         }
     }
 
+    fn blend_alpha_mask(
+        &mut self,
+        pos: (i32, i32),
+        width: usize,
+        height: usize,
+        bpp: u8,
+        packed: &[u8],
+        fg: Color,
+    ) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mask_rect = IRect::new(pos.0, pos.1, width as i32, height as i32);
+        let target = mask_rect.intersect(self.clip);
+        if target.is_empty() {
+            return;
+        }
+        if target == mask_rect {
+            self.inner
+                .blend_alpha_mask(pos, width, height, bpp, packed, fg);
+            return;
+        }
+        for py in target.y0..target.y1 {
+            let row = (py - pos.1) as usize;
+            for px in target.x0..target.x1 {
+                let col = (px - pos.0) as usize;
+                let alpha = unpack_alpha_sample(packed, row * width + col, bpp);
+                if alpha > 0 {
+                    self.inner.blend_pixel(px, py, fg, alpha);
+                }
+            }
+        }
+    }
+
     fn fill_rect(&mut self, rect: IRect, color: Color) {
         let clipped = rect.intersect(self.clip);
         if !clipped.is_empty() {
@@ -537,5 +619,99 @@ mod mask_tests {
             assert_eq!(a.lerp_q16(b, t), a.lerp(b, t as f32 / 65536.0));
         }
         assert_eq!(a.lerp_q16(b, u32::MAX), b);
+    }
+
+    /// Wrapper that deliberately omits `blend_alpha_mask` to exercise `Canvas::blend_alpha_mask` fallback.
+    struct FallbackCanvas<'a, C: Canvas>(&'a mut C);
+
+    impl<C: Canvas> Canvas for FallbackCanvas<'_, C> {
+        fn clip_rect(&self) -> IRect {
+            self.0.clip_rect()
+        }
+        fn clear(&mut self, color: Color) {
+            self.0.clear(color);
+        }
+        fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
+            self.0.set_pixel(x, y, color);
+        }
+        fn blend_pixel(&mut self, x: i32, y: i32, fg: Color, alpha: u8) {
+            self.0.blend_pixel(x, y, fg, alpha);
+        }
+        fn fill_rect(&mut self, rect: IRect, color: Color) {
+            self.0.fill_rect(rect, color);
+        }
+    }
+
+    #[test]
+    fn rgb565_strip_and_clipped_canvas_match_fallback_across_all_bpps() {
+        let mask_data = [
+            0x00, 0xff, 0x1f, 0x40, 0xac, 0x73, 0x51, 0xe0, 0xb2, 0x6a, 0x0f, 0xf0, 0x81, 0x3c,
+            0x95, 0x27,
+        ];
+        let colors = [
+            Color::WHITE,
+            Color::BLACK,
+            Color::rgb(0x3a, 0x9f, 0xd4),
+            Color::rgb(0xef, 0x44, 0x44),
+        ];
+        let strip_rect = IRect::new(10, 20, 11, 7);
+        let positions = [(10, 20), (11, 21), (7, 18), (15, 23), (20, 26), (0, 0)];
+
+        for bpp in [1u8, 2, 4, 8] {
+            for &fg in &colors {
+                for &(mx, my) in &positions {
+                    for (mw, mh) in [(1, 1), (5, 3), (9, 5), (13, 4)] {
+                        let mut fast_buf = [Rgb565(0); 77];
+                        let mut ref_buf = [Rgb565(0); 77];
+                        for (i, p) in fast_buf.iter_mut().enumerate() {
+                            *p = Rgb565(((i as u16).wrapping_mul(0x1357)).wrapping_add(0x2468));
+                        }
+                        ref_buf.copy_from_slice(&fast_buf);
+
+                        let mut fast_strip = StripBuffer::new(strip_rect, &mut fast_buf).unwrap();
+                        let mut ref_strip = StripBuffer::new(strip_rect, &mut ref_buf).unwrap();
+
+                        fast_strip.blend_alpha_mask((mx, my), mw, mh, bpp, &mask_data, fg);
+                        FallbackCanvas(&mut ref_strip).blend_alpha_mask(
+                            (mx, my),
+                            mw,
+                            mh,
+                            bpp,
+                            &mask_data,
+                            fg,
+                        );
+                        assert_eq!(
+                            fast_strip.pixels(),
+                            ref_strip.pixels(),
+                            "mismatch for bpp={bpp} fg={fg:?} pos=({mx},{my}) size={mw}x{mh}"
+                        );
+
+                        // Also verify ClippedCanvas (both interior and sub-clipped).
+                        let sub_clip = IRect::new(11, 21, 7, 4);
+                        ClippedCanvas::new(&mut fast_strip, sub_clip).blend_alpha_mask(
+                            (mx, my),
+                            mw,
+                            mh,
+                            bpp,
+                            &mask_data,
+                            fg,
+                        );
+                        let mut ref_clipped = ClippedCanvas::new(&mut ref_strip, sub_clip);
+                        FallbackCanvas(&mut ref_clipped).blend_alpha_mask(
+                            (mx, my),
+                            mw,
+                            mh,
+                            bpp,
+                            &mask_data,
+                            fg,
+                        );
+                        assert_eq!(
+                            fast_buf, ref_buf,
+                            "ClippedCanvas mismatch for bpp={bpp} fg={fg:?} pos=({mx},{my}) size={mw}x{mh}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
