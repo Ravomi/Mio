@@ -1,0 +1,85 @@
+# Declarative Font & Icon Asset Pipeline Manifest for Mio (aligned with RavomIO G1).
+# Executed by `scripts/asset_pipeline.sh` (or `python3 scripts/asset_pipeline.py`).
+
+[pipeline]
+output_rust = "crates/mio-embedded/src/cjk_fonts.rs"
+license_dir = "crates/mio-embedded/font-licenses"
+charset_scan_dirs = [
+    "crates/mio-embedded/src",
+    "crates/mio-embedded/examples",
+    "crates/mio-embedded/tests",
+    "firmware",
+]
+charset_exclude_files = ["crates/mio-embedded/src/cjk_fonts.rs"]
+extra_chars = "°·×—℃"
+icon_crate = "crates/cpui-icons/src/lib.rs"
+icon_scan_dirs = [
+    "crates/mio-embedded/src",
+    "crates/mio-embedded/examples",
+    "firmware",
+]
+
+[[font_sources]]
+id = "fusion-pixel-12-zh_hans"
+family = "Fusion Pixel 12px Proportional zh_hans"
+upstream = "https://github.com/TakWolf/fusion-pixel-font/releases"
+filename = "fusion-pixel-12px-proportional-zh_hans.ms.bitmap.ttf"
+env_var = "MIO_FUSION_PIXEL_FONT"
+search_paths = [
+    "~/.local/share/fonts",
+    "~/.local/share/fonts/fusion-pixel-font",
+    "/usr/share/fonts",
+]
+license = "OFL-1.1"
+license_files = [
+    "fusion-pixel-font/OFL.txt",
+    "fusion-pixel-font/LICENSES/ark-pixel/OFL.txt",
+    "fusion-pixel-font/LICENSES/cubic-11/OFL.txt",
+    "fusion-pixel-font/LICENSES/galmuri/LICENSE.txt",
+]
+
+[[font_sources]]
+id = "harmonyos-sans-sc-bold"
+family = "HarmonyOS Sans SC Bold"
+upstream = "https://developer.huawei.com/consumer/cn/design/resource/"
+filename = "HarmonyOS_Sans_SC_Bold.ttf"
+env_var = "MIO_HARMONYOS_SANS_SC_BOLD"
+search_paths = [
+    "~/.local/share/fonts/HarmonyOS-Sans",
+    "~/.local/share/fonts",
+    "/usr/share/fonts",
+]
+license = "HarmonyOS-Sans-License"
+license_files = []
+
+[[fonts]]
+name = "FONT_CJK_12_1BPP"
+source = "fusion-pixel-12-zh_hans"
+fallback_source = "harmonyos-sans-sc-bold"
+size = 12
+bpp = 1
+bitmap_strike = true
+ascii = true
+append = false
+
+[[fonts]]
+name = "FONT_CJK_15_4BPP"
+source = "harmonyos-sans-sc-bold"
+size = 15
+bpp = 4
+bitmap_strike = false
+ascii = true
+append = true
+
+[[fonts]]
+name = "FONT_CJK_20_4BPP"
+source = "harmonyos-sans-sc-bold"
+size = 20
+bpp = 4
+bitmap_strike = false
+ascii = true
+append = true
+
+[icons]
+pruning_strategy = "per-icon-static-slice-gc-sections"
+keep_extra = []
