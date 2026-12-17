@@ -26,8 +26,8 @@ use mio_embedded::pal::{InputTracker, Pal, PalEvent};
 use mio_embedded::{
     AnimContext, Animator, ButtonVariant, Canvas, Color, DamageList, DisplaySink,
     FONT_5X7, FONT_CJK_12_1BPP, FONT_CJK_15_4BPP, FONT_CJK_20_4BPP, FixedText, IRect, IconName,
-    Input, MonoPageBuffer, MonoPageSink, Rgb565, StripBuffer, Style, TextFont, Theme, Tone, Ui,
-    Xrgb8888, draw_text_line, render_mono_pages, render_strips,
+    Input, MonoPageBuffer, MonoPageSink, Motion, Rgb565, StripBuffer, Style, TextFont, Theme, Tone,
+    Ui, Xrgb8888, draw_text_line, render_mono_pages, render_strips,
 };
 
 const STUDIO_W: i32 = 960;
@@ -78,9 +78,16 @@ enum WidgetKind {
     Segmented,
     Badge,
     Icon,
+    Row,
+    Col,
+    Card,
 }
 
 impl WidgetKind {
+    const fn is_container(self) -> bool {
+        matches!(self, Self::Row | Self::Col | Self::Card)
+    }
+
     const fn cn_name(self) -> &'static str {
         match self {
             Self::Label => "标题文本",
@@ -93,6 +100,9 @@ impl WidgetKind {
             Self::Segmented => "分段胶囊",
             Self::Badge => "状态徽章",
             Self::Icon => "矢量图标",
+            Self::Row => "行框 row",
+            Self::Col => "组框 col",
+            Self::Card => "面板框 card",
         }
     }
 
@@ -109,6 +119,9 @@ impl WidgetKind {
                 Self::Segmented => (84, 13),
                 Self::Badge => (38, 15),
                 Self::Icon => (14, 14),
+                Self::Row => (116, 20),
+                Self::Col => (64, 42),
+                Self::Card => (120, 40),
             }
         } else {
             match self {
@@ -122,6 +135,9 @@ impl WidgetKind {
                 Self::Segmented => (180, 22),
                 Self::Badge => (64, 20),
                 Self::Icon => (22, 22),
+                Self::Row => (220, 44),
+                Self::Col => (130, 72),
+                Self::Card => (240, 64),
             }
         }
     }
@@ -166,6 +182,64 @@ impl FontChoice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimPreset {
+    None,
+    EaseOut,
+    EaseInOut,
+    Spring,
+    Reveal,
+    Linear,
+}
+
+impl AnimPreset {
+    const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::EaseOut,
+            2 => Self::EaseInOut,
+            3 => Self::Spring,
+            4 => Self::Reveal,
+            5 => Self::Linear,
+            _ => Self::None,
+        }
+    }
+
+    const fn to_index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::EaseOut => 1,
+            Self::EaseInOut => 2,
+            Self::Spring => 3,
+            Self::Reveal => 4,
+            Self::Linear => 5,
+        }
+    }
+
+    fn motion(self, ms: i32) -> Option<Motion> {
+        let secs = (ms.clamp(40, 2000) as f32) / 1000.0;
+        match self {
+            Self::None => None,
+            Self::EaseOut => Some(Motion::new(secs).ease_out()),
+            Self::EaseInOut => Some(Motion::new(secs).ease_in_out()),
+            Self::Spring => Some(Motion::new(secs).cubic_bezier(0.34, 1.56, 0.64, 1.0)),
+            Self::Reveal => Some(Motion::new(secs).cubic_bezier(0.2, 0.0, 0.0, 1.0)),
+            Self::Linear => Some(Motion::new(secs).linear()),
+        }
+    }
+
+    fn rust_motion_expr(self, ms: i32) -> Option<String> {
+        let secs = (ms.clamp(40, 2000) as f32) / 1000.0;
+        match self {
+            Self::None => None,
+            Self::EaseOut => Some(format!("Motion::new({secs:.2}).ease_out()")),
+            Self::EaseInOut => Some(format!("Motion::new({secs:.2}).ease_in_out()")),
+            Self::Spring => Some(format!("Motion::new({secs:.2}).cubic_bezier(0.34, 1.56, 0.64, 1.0)")),
+            Self::Reveal => Some(format!("Motion::new({secs:.2}).cubic_bezier(0.2, 0.0, 0.0, 1.0)")),
+            Self::Linear => Some(format!("Motion::new({secs:.2}).linear()")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct WidgetNode {
     id: u32,
@@ -179,6 +253,13 @@ struct WidgetNode {
     bool_val: bool,
     int_val: i32,
     seg_val: usize,
+    pad: i32,
+    gap: i32,
+    rounded: u8,
+    anim_preset: AnimPreset,
+    anim_ms: i32,
+    children: Vec<WidgetNode>,
+    last_rect: IRect,
 }
 
 impl WidgetNode {
@@ -188,6 +269,23 @@ impl WidgetNode {
 
     fn text(&self) -> &'static str {
         TEXT_PRESETS[self.text_idx % TEXT_PRESETS.len()]
+    }
+
+    fn container_style(&self) -> Style {
+        let base = match self.kind {
+            WidgetKind::Row => Style::row(),
+            _ => Style::column(),
+        };
+        let mut s = base.w(self.w.max(8)).h(self.h.max(6)).p(self.pad.max(0)).gap(self.gap.max(0));
+        if self.rounded > 0 {
+            s = s.rounded(self.rounded);
+        }
+        s
+    }
+
+    fn uses_motion_export(&self) -> bool {
+        self.anim_preset != AnimPreset::None
+            && matches!(self.kind, WidgetKind::Progress | WidgetKind::Gauge)
     }
 }
 
@@ -201,8 +299,9 @@ struct DesignerProject {
     profile_idx: usize,
     mode_idx: usize, // 0 = Edit (Drag/Resize), 1 = Live Interactive Preview
     snap_grid: bool,
+    default_cjk_idx: usize, // 0 = 12px 1bpp, 1 = 15px 4bpp, 2 = 20px 4bpp
     nodes: Vec<WidgetNode>,
-    selected: Option<usize>,
+    selected_id: Option<u32>,
     next_id: u32,
     drag: Option<DragAction>,
     pointer_was_down: bool,
@@ -218,8 +317,9 @@ impl DesignerProject {
             profile_idx: 0,
             mode_idx: 0,
             snap_grid: true,
+            default_cjk_idx: 0,
             nodes: Vec::new(),
-            selected: Some(0),
+            selected_id: None,
             next_id: 1,
             drag: None,
             pointer_was_down: false,
@@ -236,11 +336,20 @@ impl DesignerProject {
         DeviceProfile::from_index(self.profile_idx)
     }
 
+    fn default_cjk_font(&self) -> FontChoice {
+        match self.default_cjk_idx {
+            0 => FontChoice::Cjk12_1Bpp,
+            2 => FontChoice::Cjk20_4Bpp,
+            _ => FontChoice::Cjk15_4Bpp,
+        }
+    }
+
     fn load_preset_for_profile(&mut self, profile: DeviceProfile) {
         self.nodes.clear();
         self.next_id = 1;
         match profile {
             DeviceProfile::Oled128x64 => {
+                self.default_cjk_idx = 0;
                 // Crisp 128x64 Chinese dashboard layout (`FONT_CJK_12_1BPP`), zero widget overlap
                 self.push_preset(WidgetKind::Label, 2, 2, 62, 13, 0, FontChoice::Cjk12_1Bpp, true, 76);
                 self.push_preset(WidgetKind::Badge, 68, 1, 58, 15, 5, FontChoice::Cjk12_1Bpp, true, 0);
@@ -250,18 +359,88 @@ impl DesignerProject {
                 self.push_preset(WidgetKind::Gauge, 86, 21, 40, 40, 3, FontChoice::Ascii5x7, true, 78);
             }
             DeviceProfile::St7789_284x240 | DeviceProfile::Mpu480x320 => {
+                self.default_cjk_idx = 1;
                 self.push_preset(WidgetKind::Label, 10, 10, 140, 24, 0, FontChoice::Cjk20_4Bpp, true, 82);
                 self.push_preset(WidgetKind::Badge, 196, 10, 76, 22, 5, FontChoice::Cjk15_4Bpp, true, 0);
                 self.push_preset(WidgetKind::Segmented, 10, 40, 260, 24, 1, FontChoice::Cjk15_4Bpp, true, 1);
                 self.push_preset(WidgetKind::Switch, 10, 72, 108, 22, 1, FontChoice::Cjk15_4Bpp, true, 0);
                 self.push_preset(WidgetKind::Button, 126, 70, 68, 24, 4, FontChoice::Cjk15_4Bpp, false, 0);
-                self.push_preset(WidgetKind::Progress, 10, 104, 178, 14, 2, FontChoice::Cjk15_4Bpp, true, 82);
+                let p_idx = self.push_preset(WidgetKind::Progress, 10, 104, 178, 14, 2, FontChoice::Cjk15_4Bpp, true, 82);
+                self.nodes[p_idx].anim_preset = AnimPreset::EaseOut;
+                self.nodes[p_idx].anim_ms = 180;
                 self.push_preset(WidgetKind::Slider, 10, 128, 178, 14, 3, FontChoice::Cjk15_4Bpp, true, 82);
-                self.push_preset(WidgetKind::Gauge, 198, 72, 76, 76, 3, FontChoice::Ascii5x7, true, 82);
+                let g_idx = self.push_preset(WidgetKind::Gauge, 198, 72, 76, 76, 3, FontChoice::Ascii5x7, true, 82);
+                self.nodes[g_idx].anim_preset = AnimPreset::Spring;
+                self.nodes[g_idx].anim_ms = 220;
                 self.push_preset(WidgetKind::Checkbox, 10, 154, 110, 22, 6, FontChoice::Cjk15_4Bpp, true, 0);
+
+                // Nested container showcase (`card` -> `row` -> `col` + `badge` + animated `progress`)
+                let mut child_lbl = self.make_node(WidgetKind::Label, 0, 0, 80, 14, 3, FontChoice::Cjk12_1Bpp, true, 0);
+                child_lbl.last_rect = IRect::EMPTY;
+                let mut child_prog = self.make_node(WidgetKind::Progress, 0, 0, 140, 10, 2, FontChoice::Cjk12_1Bpp, true, 64);
+                child_prog.anim_preset = AnimPreset::Spring;
+                child_prog.anim_ms = 220;
+                let mut col_node = self.make_node(WidgetKind::Col, 0, 0, 148, 36, 0, FontChoice::Cjk12_1Bpp, true, 0);
+                col_node.pad = 0;
+                col_node.gap = 2;
+                col_node.children = vec![child_lbl, child_prog];
+
+                let child_badge = self.make_node(WidgetKind::Badge, 0, 0, 72, 20, 2, FontChoice::Cjk15_4Bpp, true, 0);
+                let mut row_node = self.make_node(WidgetKind::Row, 0, 0, 252, 40, 0, FontChoice::Cjk15_4Bpp, true, 0);
+                row_node.pad = 2;
+                row_node.gap = 8;
+                row_node.children = vec![col_node, child_badge];
+
+                let mut card_node = self.make_node(WidgetKind::Card, 10, 180, 264, 52, 0, FontChoice::Cjk15_4Bpp, true, 0);
+                card_node.pad = 5;
+                card_node.gap = 4;
+                card_node.rounded = 1;
+                card_node.children = vec![row_node];
+                self.nodes.push(card_node);
             }
         }
-        self.selected = if self.nodes.is_empty() { None } else { Some(0) };
+        self.selected_id = self.nodes.first().map(|n| n.id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_node(
+        &mut self,
+        kind: WidgetKind,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        text_idx: usize,
+        font_choice: FontChoice,
+        bool_val: bool,
+        int_val: i32,
+    ) -> WidgetNode {
+        let id = self.next_id;
+        self.next_id += 1;
+        WidgetNode {
+            id,
+            kind,
+            x,
+            y,
+            w,
+            h,
+            text_idx,
+            font_choice,
+            bool_val,
+            int_val,
+            seg_val: 1,
+            pad: match kind {
+                WidgetKind::Card => 6,
+                WidgetKind::Row | WidgetKind::Col => 4,
+                _ => 0,
+            },
+            gap: if kind.is_container() { 4 } else { 0 },
+            rounded: if matches!(kind, WidgetKind::Card | WidgetKind::Button) { 1 } else { 0 },
+            anim_preset: AnimPreset::None,
+            anim_ms: 180,
+            children: Vec::new(),
+            last_rect: IRect::new(x, y, w.max(8), h.max(6)),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -276,22 +455,10 @@ impl DesignerProject {
         font_choice: FontChoice,
         bool_val: bool,
         int_val: i32,
-    ) {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.nodes.push(WidgetNode {
-            id,
-            kind,
-            x,
-            y,
-            w,
-            h,
-            text_idx,
-            font_choice,
-            bool_val,
-            int_val,
-            seg_val: 1,
-        });
+    ) -> usize {
+        let node = self.make_node(kind, x, y, w, h, text_idx, font_choice, bool_val, int_val);
+        self.nodes.push(node);
+        self.nodes.len() - 1
     }
 
     fn spawn_widget(&mut self, kind: WidgetKind) {
@@ -301,27 +468,33 @@ impl DesignerProject {
         let offset = ((self.nodes.len() as i32) * 6) % 24;
         let x = (8 + offset).min((sw - dw).max(0));
         let y = (8 + offset).min((sh - dh).max(0));
-        let font_choice = if mono {
-            FontChoice::Cjk12_1Bpp
-        } else {
-            FontChoice::Cjk15_4Bpp
-        };
-        let id = self.next_id;
-        self.next_id += 1;
-        self.nodes.push(WidgetNode {
-            id,
+        let font_choice = self.default_cjk_font();
+        let mut node = self.make_node(
             kind,
             x,
             y,
-            w: dw,
-            h: dh,
-            text_idx: (id as usize) % TEXT_PRESETS.len(),
+            dw,
+            dh,
+            (self.next_id as usize) % TEXT_PRESETS.len(),
             font_choice,
-            bool_val: true,
-            int_val: 68,
-            seg_val: 0,
-        });
-        self.selected = Some(self.nodes.len() - 1);
+            true,
+            68,
+        );
+        node.seg_val = 0;
+        let new_id = node.id;
+
+        // If a container is currently selected, nest the newly spawned widget inside it!
+        if let Some(sel_id) = self.selected_id
+            && let Some(parent) = find_node_mut(&mut self.nodes, sel_id)
+            && parent.kind.is_container()
+        {
+            parent.children.push(node);
+            self.selected_id = Some(new_id);
+            return;
+        }
+
+        self.nodes.push(node);
+        self.selected_id = Some(new_id);
     }
 
     /// Generates clean, zero-heap, ready-to-compile `#![no_std]` Rust source code for `mio-embedded`!
@@ -334,23 +507,29 @@ impl DesignerProject {
         };
 
         // Emit only the imports this layout actually uses, so the exported module compiles
-        // warning-free under `#![deny(warnings)]` (verified by `tests/designer_codegen.rs`).
-        let has = |k: WidgetKind| self.nodes.iter().any(|n| n.kind == k);
+        // warning-free under `#[deny(warnings)]` (verified by `tests/designer_codegen.rs`).
+        let mut flags = ImportFlags::default();
+        collect_imports(&self.nodes, &mut flags);
         let mut core_imports = vec!["AnimContext", "Canvas", "IRect", "Input", "Theme", "Ui"];
-        if has(WidgetKind::Button) {
+        if flags.button {
             core_imports.push("ButtonVariant");
+        }
+        if flags.style {
             core_imports.push("Style");
         }
-        if has(WidgetKind::Gauge) {
+        if flags.gauge {
             core_imports.push("FixedText");
         }
-        if has(WidgetKind::Icon) {
+        if flags.icon {
             core_imports.push("IconName");
         }
-        if has(WidgetKind::Badge) {
+        if flags.badge {
             core_imports.push("Tone");
         }
-        let mut font_imports: Vec<&str> = self.nodes.iter().map(node_font_ident).collect();
+        if flags.motion {
+            core_imports.push("Motion");
+        }
+        let mut font_imports = flags.fonts;
         core_imports.sort_unstable();
         font_imports.sort_unstable();
         font_imports.dedup();
@@ -370,45 +549,13 @@ impl DesignerProject {
 
         let _ = writeln!(src, "#[derive(Debug, Clone, Copy)]");
         let _ = writeln!(src, "pub struct DesignedState {{");
-        for node in &self.nodes {
-            match node.kind {
-                WidgetKind::Switch | WidgetKind::Checkbox => {
-                    let _ = writeln!(src, "    pub w{}_on: bool,", node.id);
-                }
-                WidgetKind::Progress | WidgetKind::Slider | WidgetKind::Gauge => {
-                    let _ = writeln!(src, "    pub w{}_val: i32,", node.id);
-                }
-                WidgetKind::Segmented => {
-                    let _ = writeln!(src, "    pub w{}_seg: usize,", node.id);
-                }
-                WidgetKind::Button => {
-                    let _ = writeln!(src, "    pub w{}_clicks: u32,", node.id);
-                }
-                _ => {}
-            }
-        }
+        emit_state_fields(&mut src, &self.nodes);
         let _ = writeln!(src, "}}\n");
 
         let _ = writeln!(src, "impl Default for DesignedState {{");
         let _ = writeln!(src, "    fn default() -> Self {{");
         let _ = writeln!(src, "        Self {{");
-        for node in &self.nodes {
-            match node.kind {
-                WidgetKind::Switch | WidgetKind::Checkbox => {
-                    let _ = writeln!(src, "            w{}_on: {},", node.id, node.bool_val);
-                }
-                WidgetKind::Progress | WidgetKind::Slider | WidgetKind::Gauge => {
-                    let _ = writeln!(src, "            w{}_val: {},", node.id, node.int_val);
-                }
-                WidgetKind::Segmented => {
-                    let _ = writeln!(src, "            w{}_seg: {},", node.id, node.seg_val);
-                }
-                WidgetKind::Button => {
-                    let _ = writeln!(src, "            w{}_clicks: 0,", node.id);
-                }
-                _ => {}
-            }
-        }
+        emit_state_defaults(&mut src, &self.nodes);
         let _ = writeln!(src, "        }}");
         let _ = writeln!(src, "    }}");
         let _ = writeln!(src, "}}\n");
@@ -441,91 +588,317 @@ impl DesignerProject {
         );
 
         for node in &self.nodes {
-            let (x, y, w, h) = (node.x, node.y, node.w, node.h);
-            let txt = node.text();
-            let font_id = node_font_ident(node);
-            let _ = writeln!(
-                src,
-                "    ui.at(IRect::new({x}, {y}, {w}, {h}), |ui| {{\n\
-                 \x20       ui.set_font(&{font_id});"
-            );
-            match node.kind {
-                WidgetKind::Label => {
-                    let _ = writeln!(src, "        let _ = ui.heading({txt:?});");
-                }
-                WidgetKind::Button => {
-                    let _ = writeln!(
-                        src,
-                        "        if ui.button_variant({txt:?}, ButtonVariant::Primary, Style::new().w({w}).h({h}).rounded(1)).clicked() {{\n\
-                         \x20           state.w{id}_clicks = state.w{id}_clicks.wrapping_add(1);\n\
-                         \x20       }}",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Switch => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.switch({txt:?}, &mut state.w{id}_on);",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Checkbox => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.checkbox({txt:?}, &mut state.w{id}_on);",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Progress => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.progress({w}, {h}, state.w{id}_val.clamp(0, 100) as u8);",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Slider => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.slider({w}, &mut state.w{id}_val, 0..=100);",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Gauge => {
-                    let _ = writeln!(
-                        src,
-                        "        let mut lbl = FixedText::<8>::new();\n\
-                         \x20       lbl.push_i32(state.w{id}_val);\n\
-                         \x20       lbl.push_str(\"%\");\n\
-                         \x20       let _ = ui.gauge({sz}, state.w{id}_val.clamp(0, 100) as u8, lbl.as_str());",
-                        id = node.id,
-                        sz = w.min(h)
-                    );
-                }
-                WidgetKind::Segmented => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.segmented(&[\"自动\", \"极速\", \"同步\"], &mut state.w{id}_seg, {w}, {h});",
-                        id = node.id
-                    );
-                }
-                WidgetKind::Badge => {
-                    let _ = writeln!(src, "        let _ = ui.badge({txt:?}, Tone::Success);");
-                }
-                WidgetKind::Icon => {
-                    let _ = writeln!(
-                        src,
-                        "        let _ = ui.icon(IconName::Cpu, {sz}, theme.accent);",
-                        sz = w.min(h)
-                    );
-                }
-            }
-            let _ = writeln!(src, "    }});");
+            emit_render_node(&mut src, node, 4, true);
         }
 
         let _ = writeln!(src, "    ui.focusable_count()");
         let _ = writeln!(src, "}}");
         src
     }
+}
+
+#[derive(Default)]
+struct ImportFlags {
+    button: bool,
+    style: bool,
+    gauge: bool,
+    icon: bool,
+    badge: bool,
+    motion: bool,
+    fonts: Vec<&'static str>,
+}
+
+fn collect_imports(nodes: &[WidgetNode], flags: &mut ImportFlags) {
+    for node in nodes {
+        match node.kind {
+            WidgetKind::Button => {
+                flags.button = true;
+                flags.style = true;
+            }
+            WidgetKind::Row | WidgetKind::Col | WidgetKind::Card => {
+                flags.style = true;
+            }
+            WidgetKind::Gauge => flags.gauge = true,
+            WidgetKind::Icon => flags.icon = true,
+            WidgetKind::Badge => flags.badge = true,
+            _ => {}
+        }
+        if node.uses_motion_export() {
+            flags.motion = true;
+        }
+        if !node.kind.is_container() {
+            flags.fonts.push(node_font_ident(node));
+        }
+        collect_imports(&node.children, flags);
+    }
+}
+
+fn emit_state_fields(src: &mut String, nodes: &[WidgetNode]) {
+    for node in nodes {
+        match node.kind {
+            WidgetKind::Switch | WidgetKind::Checkbox => {
+                let _ = writeln!(src, "    pub w{}_on: bool,", node.id);
+            }
+            WidgetKind::Progress | WidgetKind::Slider | WidgetKind::Gauge => {
+                let _ = writeln!(src, "    pub w{}_val: i32,", node.id);
+            }
+            WidgetKind::Segmented => {
+                let _ = writeln!(src, "    pub w{}_seg: usize,", node.id);
+            }
+            WidgetKind::Button => {
+                let _ = writeln!(src, "    pub w{}_clicks: u32,", node.id);
+            }
+            _ => {}
+        }
+        emit_state_fields(src, &node.children);
+    }
+}
+
+fn emit_state_defaults(src: &mut String, nodes: &[WidgetNode]) {
+    for node in nodes {
+        match node.kind {
+            WidgetKind::Switch | WidgetKind::Checkbox => {
+                let _ = writeln!(src, "            w{}_on: {},", node.id, node.bool_val);
+            }
+            WidgetKind::Progress | WidgetKind::Slider | WidgetKind::Gauge => {
+                let _ = writeln!(src, "            w{}_val: {},", node.id, node.int_val);
+            }
+            WidgetKind::Segmented => {
+                let _ = writeln!(src, "            w{}_seg: {},", node.id, node.seg_val);
+            }
+            WidgetKind::Button => {
+                let _ = writeln!(src, "            w{}_clicks: 0,", node.id);
+            }
+            _ => {}
+        }
+        emit_state_defaults(src, &node.children);
+    }
+}
+
+fn emit_container_style_expr(node: &WidgetNode) -> String {
+    let mut s = match node.kind {
+        WidgetKind::Row => format!("Style::row().w({}).h({})", node.w, node.h),
+        _ => format!("Style::column().w({}).h({})", node.w, node.h),
+    };
+    if node.pad > 0 {
+        let _ = write!(s, ".p({})", node.pad);
+    }
+    if node.gap > 0 {
+        let _ = write!(s, ".gap({})", node.gap);
+    }
+    if node.rounded > 0 {
+        let _ = write!(s, ".rounded({})", node.rounded);
+    }
+    s
+}
+
+fn emit_render_node(src: &mut String, node: &WidgetNode, indent: usize, is_top_level: bool) {
+    let pad = " ".repeat(indent);
+    if is_top_level {
+        let _ = writeln!(
+            src,
+            "{pad}ui.at(IRect::new({}, {}, {}, {}), |ui| {{",
+            node.x, node.y, node.w, node.h
+        );
+        emit_render_node_inner(src, node, indent + 4);
+        let _ = writeln!(src, "{pad}}});");
+    } else {
+        emit_render_node_inner(src, node, indent);
+    }
+}
+
+fn emit_render_node_inner(src: &mut String, node: &WidgetNode, indent: usize) {
+    let pad = " ".repeat(indent);
+    if node.kind.is_container() {
+        let method = match node.kind {
+            WidgetKind::Row => "row",
+            WidgetKind::Col => "col",
+            WidgetKind::Card => "card",
+            _ => unreachable!(),
+        };
+        let style_expr = emit_container_style_expr(node);
+        let _ = writeln!(src, "{pad}ui.{method}({style_expr}, |ui| {{");
+        for child in &node.children {
+            emit_render_node(src, child, indent + 4, false);
+        }
+        let _ = writeln!(src, "{pad}}});");
+        return;
+    }
+
+    let (w, h) = (node.w, node.h);
+    let txt = node.text();
+    let font_id = node_font_ident(node);
+    let _ = writeln!(src, "{pad}ui.set_font(&{font_id});");
+    match node.kind {
+        WidgetKind::Label => {
+            let _ = writeln!(src, "{pad}let _ = ui.heading({txt:?});");
+        }
+        WidgetKind::Button => {
+            let _ = writeln!(
+                src,
+                "{pad}if ui.button_variant({txt:?}, ButtonVariant::Primary, Style::new().w({w}).h({h}).rounded(1)).clicked() {{\n\
+                 {pad}    state.w{id}_clicks = state.w{id}_clicks.wrapping_add(1);\n\
+                 {pad}}}",
+                id = node.id
+            );
+        }
+        WidgetKind::Switch => {
+            let _ = writeln!(
+                src,
+                "{pad}let _ = ui.switch({txt:?}, &mut state.w{id}_on);",
+                id = node.id
+            );
+        }
+        WidgetKind::Checkbox => {
+            let _ = writeln!(
+                src,
+                "{pad}let _ = ui.checkbox({txt:?}, &mut state.w{id}_on);",
+                id = node.id
+            );
+        }
+        WidgetKind::Progress => {
+            if let Some(motion_expr) = node.anim_preset.rust_motion_expr(node.anim_ms) {
+                let _ = writeln!(
+                    src,
+                    "{pad}let anim_v = ui.animate_length(\"w{id}_anim\", state.w{id}_val.clamp(0, 100) as f32, {motion_expr});\n\
+                     {pad}let _ = ui.progress({w}, {h}, anim_v.clamp(0.0, 100.0) as u8);",
+                    id = node.id
+                );
+            } else {
+                let _ = writeln!(
+                    src,
+                    "{pad}let _ = ui.progress({w}, {h}, state.w{id}_val.clamp(0, 100) as u8);",
+                    id = node.id
+                );
+            }
+        }
+        WidgetKind::Slider => {
+            let _ = writeln!(
+                src,
+                "{pad}let _ = ui.slider({w}, &mut state.w{id}_val, 0..=100);",
+                id = node.id
+            );
+        }
+        WidgetKind::Gauge => {
+            let _ = writeln!(
+                src,
+                "{pad}let mut lbl = FixedText::<8>::new();\n\
+                 {pad}lbl.push_i32(state.w{id}_val);\n\
+                 {pad}lbl.push_str(\"%\");",
+                id = node.id
+            );
+            if let Some(motion_expr) = node.anim_preset.rust_motion_expr(node.anim_ms) {
+                let _ = writeln!(
+                    src,
+                    "{pad}let anim_v = ui.animate_length(\"w{id}_anim\", state.w{id}_val.clamp(0, 100) as f32, {motion_expr});\n\
+                     {pad}let _ = ui.gauge({sz}, anim_v.clamp(0.0, 100.0) as u8, lbl.as_str());",
+                    id = node.id,
+                    sz = w.min(h)
+                );
+            } else {
+                let _ = writeln!(
+                    src,
+                    "{pad}let _ = ui.gauge({sz}, state.w{id}_val.clamp(0, 100) as u8, lbl.as_str());",
+                    id = node.id,
+                    sz = w.min(h)
+                );
+            }
+        }
+        WidgetKind::Segmented => {
+            let _ = writeln!(
+                src,
+                "{pad}let _ = ui.segmented(&[\"自动\", \"极速\", \"同步\"], &mut state.w{id}_seg, {w}, {h});",
+                id = node.id
+            );
+        }
+        WidgetKind::Badge => {
+            let _ = writeln!(src, "{pad}let _ = ui.badge({txt:?}, Tone::Success);");
+        }
+        WidgetKind::Icon => {
+            let _ = writeln!(
+                src,
+                "{pad}let _ = ui.icon(IconName::Cpu, {sz}, theme.accent);",
+                sz = w.min(h)
+            );
+        }
+        WidgetKind::Row | WidgetKind::Col | WidgetKind::Card => {}
+    }
+}
+
+fn find_node(nodes: &[WidgetNode], id: u32) -> Option<&WidgetNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_node_mut(nodes: &mut [WidgetNode], id: u32) -> Option<&mut WidgetNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node_mut(&mut node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn is_top_level_node(nodes: &[WidgetNode], id: u32) -> bool {
+    nodes.iter().any(|n| n.id == id)
+}
+
+fn node_count_recursive(nodes: &[WidgetNode]) -> usize {
+    nodes.iter().map(|n| 1 + node_count_recursive(&n.children)).sum()
+}
+
+fn hit_test_tree(nodes: &[WidgetNode], dx: i32, dy: i32) -> Option<(u32, IRect, bool)> {
+    for node in nodes.iter().rev() {
+        if let Some(child_hit) = hit_test_tree(&node.children, dx, dy) {
+            return Some((child_hit.0, child_hit.1, false));
+        }
+        if node.last_rect.contains(dx, dy) {
+            return Some((node.id, node.last_rect, true));
+        }
+    }
+    None
+}
+
+fn delete_node_by_id(nodes: &mut Vec<WidgetNode>, id: u32) -> bool {
+    if let Some(pos) = nodes.iter().position(|n| n.id == id) {
+        nodes.remove(pos);
+        return true;
+    }
+    for node in nodes.iter_mut() {
+        if delete_node_by_id(&mut node.children, id) {
+            return true;
+        }
+    }
+    false
+}
+
+fn move_node_by_id(nodes: &mut [WidgetNode], id: u32, up: bool) -> bool {
+    if let Some(pos) = nodes.iter().position(|n| n.id == id) {
+        if up && pos + 1 < nodes.len() {
+            nodes.swap(pos, pos + 1);
+            return true;
+        } else if !up && pos > 0 {
+            nodes.swap(pos, pos - 1);
+            return true;
+        }
+        return false;
+    }
+    for node in nodes.iter_mut() {
+        if move_node_by_id(&mut node.children, id, up) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Font actually used to render `node` (the gauge's centre percentage is always drawn in 5x7,
@@ -535,6 +908,98 @@ fn node_font_ident(node: &WidgetNode) -> &'static str {
         FontChoice::Ascii5x7.rust_ident()
     } else {
         node.font_choice.rust_ident()
+    }
+}
+
+fn draw_device_node_inner<C: Canvas + ?Sized>(
+    ui: &mut Ui<'_, C>,
+    theme: Theme,
+    node: &mut WidgetNode,
+) {
+    if node.kind.is_container() {
+        let style = node.container_style();
+        let rect = match node.kind {
+            WidgetKind::Row => ui.row(style, |ui| {
+                for child in node.children.iter_mut() {
+                    draw_device_node_inner(ui, theme, child);
+                }
+            }),
+            WidgetKind::Col => ui.col(style, |ui| {
+                for child in node.children.iter_mut() {
+                    draw_device_node_inner(ui, theme, child);
+                }
+            }),
+            WidgetKind::Card => ui.card(style, |ui| {
+                for child in node.children.iter_mut() {
+                    draw_device_node_inner(ui, theme, child);
+                }
+            }),
+            _ => IRect::EMPTY,
+        };
+        node.last_rect = rect;
+        return;
+    }
+
+    let r = node.rect();
+    let font = node.font_choice.font_ref();
+    let txt = node.text();
+    ui.set_font(font);
+    let resp_rect = match node.kind {
+        WidgetKind::Label => ui.heading(txt).rect,
+        WidgetKind::Button => {
+            let resp = ui.button_variant(
+                txt,
+                ButtonVariant::Primary,
+                Style::new().w(r.width()).h(r.height()).rounded(1),
+            );
+            if resp.clicked() {
+                node.bool_val = !node.bool_val;
+            }
+            resp.rect
+        }
+        WidgetKind::Switch => ui.switch(txt, &mut node.bool_val).rect,
+        WidgetKind::Checkbox => ui.checkbox(txt, &mut node.bool_val).rect,
+        WidgetKind::Progress => {
+            let target = node.int_val.clamp(0, 100) as f32;
+            let val = if let Some(motion) = node.anim_preset.motion(node.anim_ms) {
+                ui.animate_length(("w_anim", node.id as usize), target, motion)
+            } else {
+                target
+            };
+            ui.progress(r.width(), r.height(), val.clamp(0.0, 100.0) as u8).rect
+        }
+        WidgetKind::Slider => ui.slider(r.width(), &mut node.int_val, 0..=100).rect,
+        WidgetKind::Gauge => {
+            let mut pct = FixedText::<8>::new();
+            pct.push_i32(node.int_val.clamp(0, 100));
+            pct.push_str("%");
+            ui.set_font(&FONT_5X7);
+            let target = node.int_val.clamp(0, 100) as f32;
+            let val = if let Some(motion) = node.anim_preset.motion(node.anim_ms) {
+                ui.animate_length(("w_anim", node.id as usize), target, motion)
+            } else {
+                target
+            };
+            ui.gauge(
+                r.width().min(r.height()),
+                val.clamp(0.0, 100.0) as u8,
+                pct.as_str(),
+            )
+        }
+        WidgetKind::Segmented => ui
+            .segmented(
+                &["自动", "极速", "同步"],
+                &mut node.seg_val,
+                r.width(),
+                r.height(),
+            )
+            .rect,
+        WidgetKind::Badge => ui.badge(txt, Tone::Success).rect,
+        WidgetKind::Icon => ui.icon(IconName::Cpu, r.width().min(r.height()), theme.accent).rect,
+        WidgetKind::Row | WidgetKind::Col | WidgetKind::Card => IRect::EMPTY,
+    };
+    if !resp_rect.is_empty() {
+        node.last_rect = resp_rect;
     }
 }
 
@@ -552,64 +1017,9 @@ fn draw_device_nodes<C: Canvas + ?Sized>(
     }
     for node in nodes.iter_mut() {
         let r = node.rect();
-        let font = node.font_choice.font_ref();
-        let txt = node.text();
+        node.last_rect = r;
         ui.at(r, |ui| {
-            ui.set_font(font);
-            match node.kind {
-                WidgetKind::Label => {
-                    ui.heading(txt);
-                }
-                WidgetKind::Button => {
-                    if ui
-                        .button_variant(
-                            txt,
-                            ButtonVariant::Primary,
-                            Style::new().w(r.width()).h(r.height()).rounded(1),
-                        )
-                        .clicked()
-                    {
-                        node.bool_val = !node.bool_val;
-                    }
-                }
-                WidgetKind::Switch => {
-                    ui.switch(txt, &mut node.bool_val);
-                }
-                WidgetKind::Checkbox => {
-                    ui.checkbox(txt, &mut node.bool_val);
-                }
-                WidgetKind::Progress => {
-                    ui.progress(r.width(), r.height(), node.int_val.clamp(0, 100) as u8);
-                }
-                WidgetKind::Slider => {
-                    ui.slider(r.width(), &mut node.int_val, 0..=100);
-                }
-                WidgetKind::Gauge => {
-                    let mut pct = FixedText::<8>::new();
-                    pct.push_i32(node.int_val.clamp(0, 100));
-                    pct.push_str("%");
-                    ui.set_font(&FONT_5X7);
-                    ui.gauge(
-                        r.width().min(r.height()),
-                        node.int_val.clamp(0, 100) as u8,
-                        pct.as_str(),
-                    );
-                }
-                WidgetKind::Segmented => {
-                    ui.segmented(
-                        &["自动", "极速", "同步"],
-                        &mut node.seg_val,
-                        r.width(),
-                        r.height(),
-                    );
-                }
-                WidgetKind::Badge => {
-                    ui.badge(txt, Tone::Success);
-                }
-                WidgetKind::Icon => {
-                    ui.icon(IconName::Cpu, r.width().min(r.height()), theme.accent);
-                }
-            }
+            draw_device_node_inner(ui, theme, node);
         });
     }
 }
@@ -786,10 +1196,10 @@ fn handle_stage_pointer(proj: &mut DesignerProject, input: Input) -> Input {
 
     if just_pressed && dev_view.contains(mx, my) {
         // 1. Check resize handle of currently selected widget first (`5x5` device corner zone)
-        if let Some(sel_idx) = proj.selected
-            && let Some(node) = proj.nodes.get(sel_idx)
+        if let Some(sel_id) = proj.selected_id
+            && let Some(node) = find_node(&proj.nodes, sel_id)
         {
-            let r = node.rect();
+            let r = node.last_rect;
             let handle_zone = IRect::new(r.x1 - 5, r.y1 - 5, 8, 8);
             if handle_zone.contains(dx, dy) {
                 proj.drag = Some(DragAction::Resize {
@@ -802,29 +1212,27 @@ fn handle_stage_pointer(proj: &mut DesignerProject, input: Input) -> Input {
             }
         }
 
-        // 2. Hit-test topmost widget (reverse z-order)
-        let mut hit = None;
-        for (idx, node) in proj.nodes.iter().enumerate().rev() {
-            if node.rect().contains(dx, dy) {
-                hit = Some((idx, dx - node.x, dy - node.y));
-                break;
-            }
-        }
-        if let Some((idx, gx, gy)) = hit {
-            proj.selected = Some(idx);
-            proj.drag = Some(DragAction::Move {
-                grab_dx: gx,
-                grab_dy: gy,
-            });
+        // 2. Hit-test topmost widget (reverse z-order, including nested container children)
+        if let Some((hit_id, rect, is_top)) = hit_test_tree(&proj.nodes, dx, dy) {
+            proj.selected_id = Some(hit_id);
+            proj.drag = if is_top {
+                Some(DragAction::Move {
+                    grab_dx: dx - rect.x0,
+                    grab_dy: dy - rect.y0,
+                })
+            } else {
+                None
+            };
         } else {
-            proj.selected = None;
+            proj.selected_id = None;
             proj.drag = None;
         }
-    } else if let (Some(sel_idx), Some(drag)) = (proj.selected, proj.drag) {
+    } else if let (Some(sel_id), Some(drag)) = (proj.selected_id, proj.drag) {
         let snap = if proj.snap_grid { 2 } else { 1 };
-        if let Some(node) = proj.nodes.get_mut(sel_idx) {
+        let is_top = is_top_level_node(&proj.nodes, sel_id);
+        if let Some(node) = find_node_mut(&mut proj.nodes, sel_id) {
             match drag {
-                DragAction::Move { grab_dx, grab_dy } => {
+                DragAction::Move { grab_dx, grab_dy } if is_top => {
                     let raw_x = dx - grab_dx;
                     let raw_y = dy - grab_dy;
                     let sx = ((raw_x + snap / 2) / snap) * snap;
@@ -832,6 +1240,7 @@ fn handle_stage_pointer(proj: &mut DesignerProject, input: Input) -> Input {
                     node.x = sx.clamp(0, (dw - node.w).max(0));
                     node.y = sy.clamp(0, (dh - node.h).max(0));
                 }
+                DragAction::Move { .. } => {}
                 DragAction::Resize {
                     start_w,
                     start_h,
@@ -914,7 +1323,7 @@ fn draw_studio_frame(
     // 2. Left Component Toolbox (`x = 8..182, y = 44..572`)
     let mut spawn_req: Option<WidgetKind> = None;
     ui.at(IRect::new(8, 44, 174, 528), |ui| {
-        ui.card(Style::column().w(174).h(528).p(8).gap(6), |ui| {
+        ui.card(Style::column().w(174).h(528).p(8).gap(4), |ui| {
             ui.heading("组件库 (点击添加)");
             let palette = [
                 (IconName::Type, WidgetKind::Label),
@@ -927,6 +1336,9 @@ fn draw_studio_frame(
                 (IconName::SplitView, WidgetKind::Segmented),
                 (IconName::Tag, WidgetKind::Badge),
                 (IconName::Cpu, WidgetKind::Icon),
+                (IconName::SplitView, WidgetKind::Row),
+                (IconName::Layers, WidgetKind::Col),
+                (IconName::Layers, WidgetKind::Card),
             ];
             for (ic, kind) in palette {
                 if ui
@@ -934,7 +1346,7 @@ fn draw_studio_frame(
                         ic,
                         kind.cn_name(),
                         ButtonVariant::Secondary,
-                        Style::new().w(156).h(26).rounded(1),
+                        Style::new().w(156).h(23).rounded(1),
                     )
                     .clicked()
                 {
@@ -942,7 +1354,7 @@ fn draw_studio_frame(
                 }
             }
             ui.divider();
-            ui.muted("按住画布控件直接拖拽");
+            ui.muted("选中框可加内组件");
             ui.muted("拖动右下角锚点调大小");
         });
     });
@@ -976,7 +1388,7 @@ fn draw_studio_frame(
                     );
                     let mut cnt = FixedText::<24>::new();
                     cnt.push_str("组件:");
-                    cnt.push_u32(proj.nodes.len() as u32);
+                    cnt.push_u32(node_count_recursive(&proj.nodes) as u32);
                     cnt.push_str(" 零堆内存");
                     ui.muted(cnt.as_str());
                 });
@@ -1019,10 +1431,10 @@ fn draw_studio_frame(
 
         // In Edit Mode, draw snap grid alignment lines & selected widget gizmo handles!
         if proj.mode_idx == 0
-            && let Some(sel_idx) = proj.selected
-            && let Some(node) = proj.nodes.get(sel_idx)
+            && let Some(sel_id) = proj.selected_id
+            && let Some(node) = find_node(&proj.nodes, sel_id)
         {
-            let r = node.rect();
+            let r = node.last_rect;
             let gx0 = dev_view.x0 + r.x0 * zoom;
             let gy0 = dev_view.y0 + r.y0 * zoom;
             let gw = r.width() * zoom;
@@ -1050,13 +1462,13 @@ fn draw_studio_frame(
             // Coordinate HUD pill above selected widget
             let mut hud = FixedText::<32>::new();
             hud.push_str("X:");
-            hud.push_i32(node.x);
+            hud.push_i32(r.x0);
             hud.push_str(" Y:");
-            hud.push_i32(node.y);
+            hud.push_i32(r.y0);
             hud.push_str(" ");
-            hud.push_i32(node.w);
+            hud.push_i32(r.width());
             hud.push_str("x");
-            hud.push_i32(node.h);
+            hud.push_i32(r.height());
             let tag_y = (gizmo.y0 - 14).max(stage_panel.y0 + 30);
             let tag_rect = IRect::new(gizmo.x0, tag_y, 96, 12);
             c.fill_rect(tag_rect, Color::from_hex(0x0F172A));
@@ -1070,33 +1482,45 @@ fn draw_studio_frame(
     let mut delete_selected = false;
     let mut move_up = false;
     let mut move_down = false;
+    let sel_is_top = proj
+        .selected_id
+        .is_some_and(|id| is_top_level_node(&proj.nodes, id));
 
     ui.at(IRect::new(722, 44, 230, 528), |ui| {
-        ui.card(Style::column().w(230).h(528).p(8).gap(6), |ui| {
+        ui.card(Style::column().w(230).h(528).p(8).gap(5), |ui| {
             ui.heading("属性面板 & 代码预览");
-            if let Some(sel_idx) = proj.selected
-                && let Some(node) = proj.nodes.get_mut(sel_idx)
+            ui.row(Style::row().gap(4).h(20), |ui| {
+                ui.label("中文字号:");
+                ui.segmented(&["12px", "15px", "20px"], &mut proj.default_cjk_idx, 134, 20);
+            });
+            if let Some(sel_id) = proj.selected_id
+                && let Some(node) = find_node_mut(&mut proj.nodes, sel_id)
             {
-                ui.row(Style::row().gap(6).h(22), |ui| {
+                ui.row(Style::row().gap(6).h(20), |ui| {
                     ui.badge(node.kind.cn_name(), Tone::Info);
                     let mut id_txt = FixedText::<16>::new();
                     id_txt.push_str("#");
                     id_txt.push_u32(node.id);
+                    if !sel_is_top {
+                        id_txt.push_str(" (内嵌)");
+                    }
                     ui.muted(id_txt.as_str());
                 });
 
-                ui.row(Style::row().gap(6).h(20), |ui| {
-                    ui.label("坐标 X:");
-                    ui.set_font(&FONT_5X7);
-                    ui.number_input(&mut node.x, 0..=(dev_w - 8).max(0), 2);
-                    ui.set_font(&FONT_CJK_15_4BPP);
-                });
-                ui.row(Style::row().gap(6).h(20), |ui| {
-                    ui.label("坐标 Y:");
-                    ui.set_font(&FONT_5X7);
-                    ui.number_input(&mut node.y, 0..=(dev_h - 6).max(0), 2);
-                    ui.set_font(&FONT_CJK_15_4BPP);
-                });
+                if sel_is_top {
+                    ui.row(Style::row().gap(6).h(20), |ui| {
+                        ui.label("坐标 X:");
+                        ui.set_font(&FONT_5X7);
+                        ui.number_input(&mut node.x, 0..=(dev_w - 8).max(0), 2);
+                        ui.set_font(&FONT_CJK_15_4BPP);
+                    });
+                    ui.row(Style::row().gap(6).h(20), |ui| {
+                        ui.label("坐标 Y:");
+                        ui.set_font(&FONT_5X7);
+                        ui.number_input(&mut node.y, 0..=(dev_h - 6).max(0), 2);
+                        ui.set_font(&FONT_CJK_15_4BPP);
+                    });
+                }
                 ui.row(Style::row().gap(6).h(20), |ui| {
                     ui.label("宽度 W:");
                     ui.set_font(&FONT_5X7);
@@ -1110,35 +1534,71 @@ fn draw_studio_frame(
                     ui.set_font(&FONT_CJK_15_4BPP);
                 });
 
-                ui.select("文本", TEXT_PRESETS, &mut node.text_idx, 212);
+                if node.kind.is_container() {
+                    ui.row(Style::row().gap(6).h(20), |ui| {
+                        ui.label("Pad:");
+                        ui.set_font(&FONT_5X7);
+                        ui.number_input(&mut node.pad, 0..=24, 1);
+                        ui.set_font(&FONT_CJK_15_4BPP);
+                    });
+                    ui.row(Style::row().gap(6).h(20), |ui| {
+                        ui.label("Gap:");
+                        ui.set_font(&FONT_5X7);
+                        ui.number_input(&mut node.gap, 0..=24, 1);
+                        ui.set_font(&FONT_CJK_15_4BPP);
+                    });
+                } else {
+                    ui.select("文本", TEXT_PRESETS, &mut node.text_idx, 212);
 
-                let mut font_idx = match node.font_choice {
-                    FontChoice::Cjk12_1Bpp => 0,
-                    FontChoice::Cjk15_4Bpp => 1,
-                    FontChoice::Cjk20_4Bpp => 2,
-                    FontChoice::Ascii5x7 => 3,
-                };
-                if ui
-                    .select(
-                        "字号",
-                        &["12px中文", "15px抗锯齿", "20px大标题", "5x7英文"],
-                        &mut font_idx,
-                        212,
-                    )
-                    .changed()
-                {
-                    node.font_choice = match font_idx {
-                        0 => FontChoice::Cjk12_1Bpp,
-                        1 => FontChoice::Cjk15_4Bpp,
-                        2 => FontChoice::Cjk20_4Bpp,
-                        _ => FontChoice::Ascii5x7,
+                    let mut font_idx = match node.font_choice {
+                        FontChoice::Cjk12_1Bpp => 0,
+                        FontChoice::Cjk15_4Bpp => 1,
+                        FontChoice::Cjk20_4Bpp => 2,
+                        FontChoice::Ascii5x7 => 3,
                     };
-                }
+                    if ui
+                        .select(
+                            "字号",
+                            &["12px中文", "15px抗锯齿", "20px大标题", "5x7英文"],
+                            &mut font_idx,
+                            212,
+                        )
+                        .changed()
+                    {
+                        node.font_choice = match font_idx {
+                            0 => FontChoice::Cjk12_1Bpp,
+                            1 => FontChoice::Cjk15_4Bpp,
+                            2 => FontChoice::Cjk20_4Bpp,
+                            _ => FontChoice::Ascii5x7,
+                        };
+                    }
 
-                ui.row(Style::row().gap(6).h(18), |ui| {
-                    ui.label("数值:");
-                    ui.slider(156, &mut node.int_val, 0..=100);
-                });
+                    ui.row(Style::row().gap(6).h(18), |ui| {
+                        ui.label("数值:");
+                        ui.slider(156, &mut node.int_val, 0..=100);
+                    });
+
+                    let mut anim_idx = node.anim_preset.to_index();
+                    if ui
+                        .select(
+                            "动画",
+                            &["无动画", "缓出 EaseOut", "缓入缓出", "弹性 Spring", "丝滑 Reveal", "线性 Linear"],
+                            &mut anim_idx,
+                            212,
+                        )
+                        .changed()
+                    {
+                        node.anim_preset = AnimPreset::from_index(anim_idx);
+                    }
+                    if node.anim_preset != AnimPreset::None {
+                        ui.row(Style::row().gap(6).h(20), |ui| {
+                            ui.label("动画ms:");
+                            ui.set_font(&FONT_5X7);
+                            ui.number_input(&mut node.anim_ms, 40..=1000, 20);
+                            ui.set_font(&FONT_CJK_15_4BPP);
+                        });
+                    }
+                }
 
                 ui.row(Style::row().gap(4).h(24), |ui| {
                     if ui
@@ -1167,22 +1627,48 @@ fn draw_studio_frame(
 
                 ui.divider();
                 ui.muted("实时 #![no_std] Rust 代码:");
-                let mut l1 = FixedText::<40>::new();
-                l1.push_str("ui.at(IRect::new(");
-                l1.push_i32(node.x);
-                l1.push_str(",");
-                l1.push_i32(node.y);
-                l1.push_str(",");
-                l1.push_i32(node.w);
-                l1.push_str(",");
-                l1.push_i32(node.h);
-                l1.push_str("),");
+                let mut l1 = FixedText::<44>::new();
+                if node.kind.is_container() {
+                    let m = match node.kind {
+                        WidgetKind::Row => "ui.row(Style::row()",
+                        WidgetKind::Col => "ui.col(Style::column()",
+                        _ => "ui.card(Style::column()",
+                    };
+                    l1.push_str(m);
+                    l1.push_str(".w(");
+                    l1.push_i32(node.w);
+                    l1.push_str(").h(");
+                    l1.push_i32(node.h);
+                    l1.push_str(")");
+                } else {
+                    l1.push_str("ui.at(IRect::new(");
+                    l1.push_i32(node.x);
+                    l1.push_str(",");
+                    l1.push_i32(node.y);
+                    l1.push_str(",");
+                    l1.push_i32(node.w);
+                    l1.push_str(",");
+                    l1.push_i32(node.h);
+                    l1.push_str("),");
+                }
                 ui.with_scoped_font(&FONT_5X7, |ui| {
                     ui.muted(l1.as_str());
-                    let mut l2 = FixedText::<40>::new();
-                    l2.push_str("  |ui| ui.set_font(&");
-                    l2.push_str(node.font_choice.rust_ident());
-                    l2.push_str("));");
+                    let mut l2 = FixedText::<44>::new();
+                    if node.kind.is_container() {
+                        l2.push_str("  .p(");
+                        l2.push_i32(node.pad);
+                        l2.push_str(").gap(");
+                        l2.push_i32(node.gap);
+                        l2.push_str("), |ui| ...);");
+                    } else if node.uses_motion_export() {
+                        l2.push_str("  ui.animate_length(..., Motion::new(");
+                        l2.push_i32(node.anim_ms);
+                        l2.push_str("ms));");
+                    } else {
+                        l2.push_str("  ui.set_font(&");
+                        l2.push_str(node.font_choice.rust_ident());
+                        l2.push_str(");");
+                    }
                     ui.muted(l2.as_str());
                 });
             } else {
@@ -1191,20 +1677,14 @@ fn draw_studio_frame(
         });
     });
 
-    if let Some(idx) = proj.selected {
-        if delete_selected && idx < proj.nodes.len() {
-            proj.nodes.remove(idx);
-            proj.selected = if proj.nodes.is_empty() {
-                None
-            } else {
-                Some(idx.saturating_sub(1))
-            };
-        } else if move_up && idx + 1 < proj.nodes.len() {
-            proj.nodes.swap(idx, idx + 1);
-            proj.selected = Some(idx + 1);
-        } else if move_down && idx > 0 {
-            proj.nodes.swap(idx, idx - 1);
-            proj.selected = Some(idx - 1);
+    if let Some(sel_id) = proj.selected_id {
+        if delete_selected {
+            delete_node_by_id(&mut proj.nodes, sel_id);
+            proj.selected_id = proj.nodes.first().map(|n| n.id);
+        } else if move_up {
+            move_node_by_id(&mut proj.nodes, sel_id, true);
+        } else if move_down {
+            move_node_by_id(&mut proj.nodes, sel_id, false);
         }
     }
 
