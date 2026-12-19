@@ -1,9 +1,10 @@
 use core::convert::Infallible;
 
 use mio_embedded::{
-    ButtonVariant, Canvas, Clock, Color, DamageList, EmbeddedPal, FixedText, IRect, InputSource,
-    InputTracker, MonoPageSink, Pal, PalError, PalEvent, Rgb565, StripBuffer, Style, Theme, Tone,
-    Ui, render_mono_pages,
+    AgentContext, AgentState, ButtonVariant, Canvas, Clock, Color, DamageList, EmbeddedPal,
+    FixedText, GestureDirection, GestureKind, IRect, InputSource, InputTracker, MergedInput,
+    MonoPageSink, Pal, PalError, PalEvent, Rgb565, StripBuffer, Style, Theme, Tone, Ui,
+    VoiceIntent, render_mono_pages,
 };
 
 struct VecEvents {
@@ -465,5 +466,224 @@ fn evdev_mapper_translates_touch_and_keys() {
             value: 1,
         }),
         Some(PalEvent::FocusNext)
+    );
+}
+
+#[test]
+fn multimodal_voice_gesture_and_agent_context_dispatch() {
+    let screen = IRect::new(0, 0, 128, 64);
+    let mut tracker = InputTracker::new();
+    tracker.sync_focusable_count(4);
+    assert_eq!(tracker.agent_state(), AgentState::Idle);
+
+    // Frame 1: voice wake + confidence clamping (>100 -> 100) + agent Listening + FocusTarget wrapping (7 % 4 == 3)
+    let events_f1 = VecEvents {
+        queue: vec![
+            PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Listening)),
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Wake,
+                confidence: 142,
+            },
+            PalEvent::AgentContext(AgentContext::FocusTarget(7)),
+            PalEvent::Gesture(GestureKind::Swipe(GestureDirection::Left)),
+        ],
+    };
+    let mut pal1 = EmbeddedPal::new(screen, VecMonoSink::new(128, 64), events_f1, DummyClock(10));
+    let f1 = tracker.poll_frame(&mut pal1).unwrap();
+    assert!(f1.interacted);
+    assert_eq!(f1.voice_intent, Some(VoiceIntent::Wake));
+    assert_eq!(f1.voice_confidence, 100);
+    assert_eq!(f1.gesture, Some(GestureKind::Swipe(GestureDirection::Left)));
+    assert_eq!(f1.agent_context, Some(AgentContext::FocusTarget(7)));
+    assert_eq!(f1.agent_state, AgentState::Listening);
+    assert_eq!(f1.focus_index, 3);
+    assert!(!f1.ui.confirm);
+
+    // Frame 2: agent_state persists across frames; voice navigation wraps 3 -> 0; voice adjust + confirm
+    let events_f2 = VecEvents {
+        queue: vec![
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::NavigateNext,
+                confidence: 92,
+            },
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Adjust(-3),
+                confidence: 88,
+            },
+            PalEvent::Adjust(5),
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Confirm,
+                confidence: 96,
+            },
+            PalEvent::AgentContext(AgentContext::SuggestAction(42)),
+        ],
+    };
+    let mut pal2 = EmbeddedPal::new(screen, VecMonoSink::new(128, 64), events_f2, DummyClock(26));
+    let f2 = tracker.poll_frame(&mut pal2).unwrap();
+    assert_eq!(f2.agent_state, AgentState::Listening);
+    assert_eq!(f2.focus_index, 0);
+    assert_eq!(f2.adjust_delta, 2);
+    assert!(f2.ui.confirm);
+    assert_eq!(f2.voice_intent, Some(VoiceIntent::Confirm));
+    assert_eq!(f2.voice_confidence, 96);
+    assert_eq!(f2.agent_context, Some(AgentContext::SuggestAction(42)));
+
+    // Frame 3: NavigatePrev wraps 0 -> 3; Gesture::Tilt and AgentContext::ContextTag
+    let events_f3 = VecEvents {
+        queue: vec![
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::NavigatePrev,
+                confidence: 80,
+            },
+            PalEvent::Gesture(GestureKind::Tilt(GestureDirection::Up)),
+            PalEvent::AgentContext(AgentContext::ContextTag(9)),
+            PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Idle)),
+        ],
+    };
+    let mut pal3 = EmbeddedPal::new(screen, VecMonoSink::new(128, 64), events_f3, DummyClock(42));
+    let f3 = tracker.poll_frame(&mut pal3).unwrap();
+    assert_eq!(f3.focus_index, 3);
+    assert_eq!(f3.gesture, Some(GestureKind::Tilt(GestureDirection::Up)));
+    assert_eq!(f3.agent_state, AgentState::Idle);
+    assert_eq!(tracker.agent_state(), AgentState::Idle);
+}
+
+#[test]
+fn merged_input_and_deterministic_mixed_replay() {
+    let screen = IRect::new(0, 0, 280, 220);
+
+    // Physical input stream: pointer move/click + focus + adjust
+    let physical = VecEvents {
+        queue: vec![
+            PalEvent::PointerMove { x: 10, y: 12 },
+            PalEvent::FocusNext,
+            PalEvent::Adjust(3),
+        ],
+    };
+    // Semantic/NPU input stream: agent state + voice adjust + voice confirm + gesture
+    let semantic = VecEvents {
+        queue: vec![
+            PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Thinking)),
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Adjust(2),
+                confidence: 95,
+            },
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Confirm,
+                confidence: 99,
+            },
+            PalEvent::Gesture(GestureKind::DoubleTap),
+        ],
+    };
+
+    let merged = MergedInput::new(physical, semantic);
+    assert_eq!(merged.parts().0.queue.len(), 3);
+    assert_eq!(merged.parts().1.queue.len(), 4);
+
+    // Primary is polled completely before secondary
+    let mut pal = EmbeddedPal::new(screen, VecMonoSink::new(280, 224), merged, DummyClock(500));
+    let mut tracker = InputTracker::new();
+    tracker.sync_focusable_count(4);
+
+    let frame = tracker.poll_frame(&mut pal).unwrap();
+    assert_eq!(frame.ui.pointer, Some((10, 12)));
+    assert_eq!(frame.focus_index, 1);
+    assert_eq!(frame.adjust_delta, 5);
+    assert!(frame.ui.confirm);
+    assert_eq!(frame.gesture, Some(GestureKind::DoubleTap));
+    assert_eq!(frame.agent_state, AgentState::Thinking);
+    assert_eq!(frame.voice_intent, Some(VoiceIntent::Confirm));
+    assert_eq!(frame.voice_confidence, 99);
+
+    // Drain confirms both sources are now empty
+    assert_eq!(pal.poll_event().unwrap(), None);
+
+    // Verify parts_mut / into_parts
+    let (_, input, _) = pal.into_parts();
+    let (p_rem, s_rem) = input.into_parts();
+    assert!(p_rem.queue.is_empty());
+    assert!(s_rem.queue.is_empty());
+    // Re-create to verify parts_mut compiles & mutates cleanly
+    let mut m2 = MergedInput::new(
+        VecEvents {
+            queue: vec![PalEvent::Confirm],
+        },
+        VecEvents { queue: vec![] },
+    );
+    m2.parts_mut().1.queue.push(PalEvent::Quit);
+    assert_eq!(m2.poll_event().unwrap(), Some(PalEvent::Confirm));
+    assert_eq!(m2.poll_event().unwrap(), Some(PalEvent::Quit));
+    assert_eq!(m2.poll_event().unwrap(), None);
+}
+
+#[cfg(feature = "os")]
+#[test]
+fn os_pal_virtual_clock_drives_deterministic_multimodal_replay() {
+    use mio_embedded::os::OsPal;
+
+    fn run_sequence() -> Vec<(u32, usize, i32, bool, AgentState, Option<GestureKind>)> {
+        let mut pal = OsPal::new_virtual(128, 64, 1_000);
+        let mut tracker = InputTracker::new();
+        tracker.sync_focusable_count(3);
+
+        let script: &[&[PalEvent]] = &[
+            &[
+                PalEvent::PointerDown { x: 20, y: 10 },
+                PalEvent::PointerUp { x: 20, y: 10 },
+                PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Listening)),
+            ],
+            &[
+                PalEvent::FocusNext,
+                PalEvent::VoiceIntent {
+                    intent: VoiceIntent::Adjust(4),
+                    confidence: 90,
+                },
+                PalEvent::Gesture(GestureKind::Tap),
+            ],
+            &[
+                PalEvent::AgentContext(AgentContext::FocusTarget(5)),
+                PalEvent::VoiceIntent {
+                    intent: VoiceIntent::Confirm,
+                    confidence: 100,
+                },
+                PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Speaking)),
+            ],
+        ];
+
+        let mut trace = Vec::new();
+        for frame_events in script {
+            for &ev in *frame_events {
+                pal.push_event(ev);
+            }
+            let f = tracker.poll_frame(&mut pal).unwrap();
+            trace.push((
+                pal.now_ms(),
+                f.focus_index,
+                f.adjust_delta,
+                f.ui.confirm || f.ui.pointer_clicked,
+                f.agent_state,
+                f.gesture,
+            ));
+            pal.advance_ms(16);
+        }
+
+        // Verify set_virtual_ms and wrap-around advance_ms
+        pal.set_virtual_ms(u32::MAX - 5);
+        pal.advance_ms(10);
+        assert_eq!(pal.now_ms(), 4);
+
+        trace
+    }
+
+    let run_a = run_sequence();
+    let run_b = run_sequence();
+    assert_eq!(run_a, run_b);
+    assert_eq!(
+        run_a,
+        vec![
+            (1_000, 0, 0, true, AgentState::Listening, None),
+            (1_016, 1, 4, false, AgentState::Listening, Some(GestureKind::Tap)),
+            (1_032, 2, 0, true, AgentState::Speaking, None),
+        ]
     );
 }

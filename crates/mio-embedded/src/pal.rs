@@ -21,6 +21,79 @@ pub const fn elapsed_ms(now: u32, since: u32) -> u32 {
     now.wrapping_sub(since)
 }
 
+/// Decoupled voice intent recognized by an on-device ASR/keyword-spotting source.
+///
+/// Independent of any specific microphone, codec, or NPU SDK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum VoiceIntent {
+    /// Wake-word detected (e.g. assistant activation).
+    Wake,
+    /// Voice confirmation ("yes", "confirm", "ok").
+    Confirm,
+    /// Voice cancellation / back / dismiss ("no", "cancel").
+    Cancel,
+    /// Move focus to the next interactive widget by voice.
+    NavigateNext,
+    /// Move focus to the previous interactive widget by voice.
+    NavigatePrev,
+    /// Relative value adjustment by voice (e.g. volume/brightness delta).
+    Adjust(i32),
+    /// Application-defined semantic command ID.
+    Command(u16),
+}
+
+/// Cardinal direction for sensor-agnostic swipe or tilt gestures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum GestureDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Sensor-agnostic gesture event (touch, radar, ToF, IMU, or vision NPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum GestureKind {
+    Tap,
+    DoubleTap,
+    LongPress,
+    Swipe(GestureDirection),
+    Shake,
+    Tilt(GestureDirection),
+    /// Application-defined gesture ID.
+    Custom(u16),
+}
+
+/// Lifecycle state of an on-device AI agent observable by the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AgentState {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Speaking,
+}
+
+/// Semantic context or suggestion emitted by an on-device agent runtime.
+///
+/// Decoupled from any specific inference engine or transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AgentContext {
+    /// Agent transitioned to a new interaction state.
+    StateChanged(AgentState),
+    /// Agent directs UI focus to a specific focusable widget index.
+    FocusTarget(usize),
+    /// Agent suggests an application-defined action ID for user confirmation.
+    SuggestAction(u16),
+    /// Agent signals a scene/context tag change (e.g. workout, sleep, alert).
+    ContextTag(u16),
+}
+
 /// Hardware or host input event polled in a single-threaded main loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -43,6 +116,12 @@ pub enum PalEvent {
     RedrawRequested,
     /// Host requested clean shutdown (window close / Escape).
     Quit,
+    /// Decoupled voice intent with confidence percentage (`0..=100`).
+    VoiceIntent { intent: VoiceIntent, confidence: u8 },
+    /// Sensor-agnostic gesture event.
+    Gesture(GestureKind),
+    /// On-device agent semantic context or state update.
+    AgentContext(AgentContext),
 }
 
 /// Non-blocking event source polled once per frame in a single-threaded loop.
@@ -98,7 +177,7 @@ where
 {
 }
 
-/// Per-frame aggregated input snapshot produced by [`InputTracker::begin_frame`].
+/// Per-frame aggregated input snapshot produced by [`InputTracker::poll_frame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FrameInput {
@@ -106,14 +185,24 @@ pub struct FrameInput {
     pub ui: Input,
     /// Currently focused widget index.
     pub focus_index: usize,
-    /// Accumulated `PalEvent::Adjust` delta during this frame.
+    /// Accumulated `PalEvent::Adjust` / `VoiceIntent::Adjust` delta during this frame.
     pub adjust_delta: i32,
-    /// True if any pointer, focus, confirm, or adjust state changed this frame.
+    /// True if any pointer, focus, confirm, adjust, or semantic state changed this frame.
     pub interacted: bool,
     /// True if the host requested a full screen redraw (expose/wake).
     pub redraw_requested: bool,
     /// True if the host requested application exit.
     pub quit_requested: bool,
+    /// Latest voice intent received during this frame, if any.
+    pub voice_intent: Option<VoiceIntent>,
+    /// Confidence (`0..=100`) associated with `voice_intent`, or `0` when none.
+    pub voice_confidence: u8,
+    /// Latest sensor-agnostic gesture received during this frame, if any.
+    pub gesture: Option<GestureKind>,
+    /// Latest on-device agent context event received during this frame, if any.
+    pub agent_context: Option<AgentContext>,
+    /// Current persistent on-device agent lifecycle state tracked across frames.
+    pub agent_state: AgentState,
 }
 
 /// Zero-allocation stateful tracker converting discrete [`PalEvent`]s into per-frame [`FrameInput`].
@@ -123,6 +212,7 @@ pub struct InputTracker {
     pointer_down: bool,
     focus_index: usize,
     focusable_count: usize,
+    agent_state: AgentState,
 }
 
 impl InputTracker {
@@ -133,6 +223,7 @@ impl InputTracker {
             pointer_down: false,
             focus_index: 0,
             focusable_count: 0,
+            agent_state: AgentState::Idle,
         }
     }
 
@@ -142,6 +233,12 @@ impl InputTracker {
         self.focus_index
     }
 
+    /// Current persistent on-device agent lifecycle state.
+    #[inline]
+    pub const fn agent_state(&self) -> AgentState {
+        self.agent_state
+    }
+
     /// Updates the known number of focusable widgets from the last rendered [`Ui::focusable_count`](crate::Ui::focusable_count),
     /// clamping/wrapping `focus_index` when needed.
     #[inline]
@@ -149,6 +246,25 @@ impl InputTracker {
         self.focusable_count = count;
         if count > 0 && self.focus_index >= count {
             self.focus_index %= count;
+        }
+    }
+
+    #[inline]
+    fn step_focus_next(&mut self) {
+        if self.focusable_count > 0 {
+            self.focus_index = (self.focus_index + 1) % self.focusable_count;
+        } else {
+            self.focus_index = self.focus_index.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    fn step_focus_prev(&mut self) {
+        if self.focusable_count > 0 {
+            self.focus_index =
+                (self.focus_index + self.focusable_count - 1) % self.focusable_count;
+        } else {
+            self.focus_index = self.focus_index.saturating_sub(1);
         }
     }
 
@@ -166,6 +282,11 @@ impl InputTracker {
             interacted: false,
             redraw_requested: false,
             quit_requested: false,
+            voice_intent: None,
+            voice_confidence: 0,
+            gesture: None,
+            agent_context: None,
+            agent_state: self.agent_state,
         };
 
         while let Some(ev) = pal.poll_event()? {
@@ -175,6 +296,7 @@ impl InputTracker {
         out.ui.pointer = self.pointer;
         out.ui.pointer_down = self.pointer_down;
         out.focus_index = self.focus_index;
+        out.agent_state = self.agent_state;
         Ok(out)
     }
 
@@ -203,20 +325,11 @@ impl InputTracker {
                 out.interacted = true;
             }
             PalEvent::FocusNext => {
-                if self.focusable_count > 0 {
-                    self.focus_index = (self.focus_index + 1) % self.focusable_count;
-                } else {
-                    self.focus_index = self.focus_index.saturating_add(1);
-                }
+                self.step_focus_next();
                 out.interacted = true;
             }
             PalEvent::FocusPrev => {
-                if self.focusable_count > 0 {
-                    self.focus_index =
-                        (self.focus_index + self.focusable_count - 1) % self.focusable_count;
-                } else {
-                    self.focus_index = self.focus_index.saturating_sub(1);
-                }
+                self.step_focus_prev();
                 out.interacted = true;
             }
             PalEvent::Adjust(delta) => {
@@ -235,10 +348,48 @@ impl InputTracker {
             PalEvent::Quit => {
                 out.quit_requested = true;
             }
+            PalEvent::VoiceIntent { intent, confidence } => {
+                out.voice_intent = Some(intent);
+                out.voice_confidence = confidence.min(100);
+                out.interacted = true;
+                match intent {
+                    VoiceIntent::Confirm => out.ui.confirm = true,
+                    VoiceIntent::NavigateNext => self.step_focus_next(),
+                    VoiceIntent::NavigatePrev => self.step_focus_prev(),
+                    VoiceIntent::Adjust(delta) => {
+                        if delta != 0 {
+                            out.adjust_delta = out.adjust_delta.saturating_add(delta);
+                        }
+                    }
+                    VoiceIntent::Wake | VoiceIntent::Cancel | VoiceIntent::Command(_) => {}
+                }
+            }
+            PalEvent::Gesture(kind) => {
+                out.gesture = Some(kind);
+                out.interacted = true;
+            }
+            PalEvent::AgentContext(ctx) => {
+                out.agent_context = Some(ctx);
+                out.interacted = true;
+                match ctx {
+                    AgentContext::StateChanged(state) => {
+                        self.agent_state = state;
+                    }
+                    AgentContext::FocusTarget(idx) => {
+                        self.focus_index = if self.focusable_count > 0 {
+                            idx % self.focusable_count
+                        } else {
+                            idx
+                        };
+                    }
+                    AgentContext::SuggestAction(_) | AgentContext::ContextTag(_) => {}
+                }
+            }
         }
         out.ui.pointer = self.pointer;
         out.ui.pointer_down = self.pointer_down;
         out.focus_index = self.focus_index;
+        out.agent_state = self.agent_state;
     }
 }
 
@@ -373,5 +524,56 @@ impl InputSource for NullInput {
     #[inline]
     fn poll_event(&mut self) -> Result<Option<PalEvent>, Self::Error> {
         Ok(None)
+    }
+}
+
+/// Zero-allocation [`InputSource`] multiplexer combining two decoupled input sources
+/// (e.g. physical GPIO keypad + voice/NPU semantic event source).
+///
+/// Polls `primary` first; when empty, polls `secondary`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MergedInput<A, B> {
+    primary: A,
+    secondary: B,
+}
+
+impl<A, B> MergedInput<A, B> {
+    /// Creates a composite input source polling `primary` before `secondary`.
+    pub const fn new(primary: A, secondary: B) -> Self {
+        Self { primary, secondary }
+    }
+
+    /// Borrows `(primary, secondary)`.
+    #[inline]
+    pub const fn parts(&self) -> (&A, &B) {
+        (&self.primary, &self.secondary)
+    }
+
+    /// Mutably borrows `(primary, secondary)`.
+    #[inline]
+    pub fn parts_mut(&mut self) -> (&mut A, &mut B) {
+        (&mut self.primary, &mut self.secondary)
+    }
+
+    /// Consumes the multiplexer and returns `(primary, secondary)`.
+    #[inline]
+    pub fn into_parts(self) -> (A, B) {
+        (self.primary, self.secondary)
+    }
+}
+
+impl<A, B> InputSource for MergedInput<A, B>
+where
+    A: InputSource,
+    B: InputSource<Error = A::Error>,
+{
+    type Error = A::Error;
+
+    #[inline]
+    fn poll_event(&mut self) -> Result<Option<PalEvent>, Self::Error> {
+        if let Some(ev) = self.primary.poll_event()? {
+            return Ok(Some(ev));
+        }
+        self.secondary.poll_event()
     }
 }

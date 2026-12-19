@@ -320,10 +320,11 @@ impl MonoPageSink for OsFramebuffer {
     }
 }
 
-/// Desktop OS [`Pal`] implementation backed by [`OsFramebuffer`], `Instant`, and an event queue.
+/// Desktop OS [`Pal`] implementation backed by [`OsFramebuffer`], `Instant` (or deterministic virtual clock), and an event queue.
 pub struct OsPal {
     fb: OsFramebuffer,
     epoch: Instant,
+    virtual_ms: Option<u32>,
     events: VecDeque<PalEvent>,
 }
 
@@ -333,8 +334,32 @@ impl OsPal {
         Self {
             fb: OsFramebuffer::new(width, height),
             epoch: Instant::now(),
+            virtual_ms: None,
             events: VecDeque::with_capacity(32),
         }
+    }
+
+    /// Creates a deterministic desktop PAL driven by a virtual millisecond clock starting at `initial_ms`.
+    pub fn new_virtual(width: i32, height: i32, initial_ms: u32) -> Self {
+        Self {
+            fb: OsFramebuffer::new(width, height),
+            epoch: Instant::now(),
+            virtual_ms: Some(initial_ms),
+            events: VecDeque::with_capacity(32),
+        }
+    }
+
+    /// Sets the deterministic virtual clock timestamp in milliseconds.
+    #[inline]
+    pub fn set_virtual_ms(&mut self, now_ms: u32) {
+        self.virtual_ms = Some(now_ms);
+    }
+
+    /// Advances the deterministic virtual clock by `delta_ms` (wrapping).
+    #[inline]
+    pub fn advance_ms(&mut self, delta_ms: u32) {
+        let cur = self.virtual_ms.unwrap_or(0);
+        self.virtual_ms = Some(cur.wrapping_add(delta_ms));
     }
 
     /// Pushes a synthetic or window-translated [`PalEvent`] into the queue.
@@ -372,7 +397,8 @@ impl Pal for OsPal {
 
     #[inline]
     fn now_ms(&self) -> u32 {
-        self.epoch.elapsed().as_millis() as u32
+        self.virtual_ms
+            .unwrap_or_else(|| self.epoch.elapsed().as_millis() as u32)
     }
 
     #[inline]
